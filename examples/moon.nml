@@ -1,0 +1,35 @@
+! The Moon in the solar wind: flow along +x, field along z (dx = 0.1 lunar radii).
+&grid
+  n = 100, 60, 60
+  lo = -3.0, -3.0, -3.0
+  xmax = 7.0
+  bc_lo = 'inflow',  'outflow', 'outflow'
+  bc_hi = 'outflow', 'outflow', 'outflow'
+/
+&time
+  tend = 15.0
+  dtout = 5.0
+  cfl = 0.3
+  log_every = 50
+/
+&scheme
+  limiter_type = 1
+  flux_type = 3
+  gamma_gas = 1.6666666666666667
+  rho_min = 0.005
+  p_min = 1.0e-4
+/
+&problem_type
+  problem = 'wind'
+/
+&wind
+  n_cc = 5.0
+  u_kms = 400.0
+  te_ev = 10.0
+  ti_ev = 10.0
+  b_nt = 0.0, 0.0, 5.0
+/
+&obstacle
+  body = .true.
+  rm_body = 0.05
+/

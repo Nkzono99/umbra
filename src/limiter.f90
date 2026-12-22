@@ -1,3 +1,8 @@
+! Modified for UMBRA (2026-12-23): wrapped in a module, gamma read at run time. Origin: OpenMHD 3D_basic/limiter.f90, 5ac10be.
+module limiter_mod
+  implicit none
+contains
+
 subroutine limiter(wk,wL,wR,ix,jx,kx,dir,type)
 !-----------------------------------------------------------------------
 !     This routine interpolates variables with slope limiters
@@ -417,3 +422,5 @@ subroutine limiter(wk,wL,wR,ix,jx,kx,dir,type)
   
   return
 end subroutine limiter
+
+end module limiter_mod

@@ -1,3 +1,8 @@
+! Modified for UMBRA (2026-12-23): wrapped in a module, gamma read at run time. Origin: OpenMHD 3D_basic/flux_solver.f90, 5ac10be.
+module flux_solver_mod
+  implicit none
+contains
+
 subroutine flux_solver(F,VL,VR,ch,ix,jx,kx,dir,type)
 !-----------------------------------------------------------------------
 !     HLLC-G flux solver
@@ -10,8 +15,8 @@ subroutine flux_solver(F,VL,VR,ch,ix,jx,kx,dir,type)
 !     2016/09/06  S. Zenitani  X/Y/Z directions
 !     2023/12/25  S. Zenitani  3-D version
 !-----------------------------------------------------------------------
+  use umbra_param
   implicit none
-  include 'param.h'
 !-----------------------------------------------------------------------
 ! size of arrays [input]
   integer, intent(in)  :: ix, jx, kx
@@ -36,8 +41,7 @@ subroutine flux_solver(F,VL,VR,ch,ix,jx,kx,dir,type)
 ! directions
   integer :: vn, vt1, vt2, mn, mt1, mt2, bn, bt1, bt2
 ! constants
-  real(8), parameter :: r1 =  1.d0 / ( gamma - 1.d0 )  ! v2u
-  real(8), parameter :: r2 = gamma / ( gamma - 1.d0 )  ! v2f
+  real(8) :: r1, r2  ! v2u, v2f
 
 ! HLL solver
   real(8) :: f1, f2, B2, v2, vBL, vBR
@@ -54,6 +58,9 @@ subroutine flux_solver(F,VL,VR,ch,ix,jx,kx,dir,type)
   real(8) :: vt1L, vt1R, vt2L, vt2R, roLs, roRs
   real(8), parameter :: hllg_factor = 1.001d0   ! threshold to switch HLLC-G and HLLD
 !-----------------------------------------------------------------------
+
+  r1 =  1.d0 / ( gamma - 1.d0 )
+  r2 = gamma / ( gamma - 1.d0 )
 
   F = 0.d0
   FL = 0.d0; FR = 0.d0
@@ -809,3 +816,5 @@ subroutine flux_solver(F,VL,VR,ch,ix,jx,kx,dir,type)
 
   return
 end subroutine flux_solver
+
+end module flux_solver_mod

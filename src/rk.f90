@@ -1,3 +1,8 @@
+! Modified for UMBRA (2026-12-23): wrapped in a module, gamma read at run time. Origin: OpenMHD 3D_basic/rk.f90, 5ac10be.
+module rk_mod
+  implicit none
+contains
+
 !-----------------------------------------------------------------------
 !    Runge-Kutta routines
 !-----------------------------------------------------------------------
@@ -7,8 +12,8 @@
 
 ! 1/2 step of TVD Runge=Kutta method
 subroutine rk_tvd21(wk,wk1,wF,wG,wH,dt,dx,ix,jx,kx)
+  use umbra_param
   implicit none
-  include 'param.h'
 !-----------------------------------------------------------------------
   integer, intent(in) :: ix, jx, kx
   real(8), intent(in) :: wk(ix,jx,kx,var1)
@@ -44,8 +49,8 @@ end subroutine rk_tvd21
 
 ! 2/2 step of TVD Runge=Kutta method
 subroutine rk_tvd22(wk,wk1,wF,wG,wH,dt,dx,ix,jx,kx)
+  use umbra_param
   implicit none
-  include 'param.h'
 !-----------------------------------------------------------------------
   integer, intent(in) :: ix, jx, kx
   real(8) :: wk(ix,jx,kx,var1)
@@ -79,8 +84,8 @@ end subroutine rk_tvd22
 
 ! 1/2 step of the standard Runge=Kutta method
 subroutine rk_std21(wk,wk1,wF,wG,wH,dt,dx,ix,jx,kx)
+  use umbra_param
   implicit none
-  include 'param.h'
 !-----------------------------------------------------------------------
   integer, intent(in) :: ix, jx, kx
   real(8), intent(in) :: wk(ix,jx,kx,var1)
@@ -116,8 +121,8 @@ end subroutine rk_std21
 
 ! 2/2 step of the standard Runge=Kutta method
 subroutine rk_std22(wk,wF,wG,wH,dt,dx,ix,jx,kx)
+  use umbra_param
   implicit none
-  include 'param.h'
 !-----------------------------------------------------------------------
   integer, intent(in) :: ix, jx, kx
   real(8), intent(inout) :: wk(ix,jx,kx,var1)
@@ -146,3 +151,4 @@ subroutine rk_std22(wk,wF,wG,wH,dt,dx,ix,jx,kx)
   return
 end subroutine rk_std22
 
+end module rk_mod

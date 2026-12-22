@@ -1,14 +1,20 @@
-subroutine set_dt(U,V,vmax,dt,dx,cfl,ix,jx,kx)
+! Modified for UMBRA (2026-12-23): wrapped in a module, gamma read at run time. Origin: OpenMHD 3D_basic/set_dt.f90, 5ac10be.
+module set_dt_mod
+  implicit none
+contains
+
+subroutine set_dt(U,V,solid,vmax,dt,dx,cfl,ix,jx,kx)
 !-----------------------------------------------------------------------
 !     CFL condition
 !-----------------------------------------------------------------------
+  use umbra_param
   implicit none
-  include 'param.h'
   real(8), parameter :: dtmin = 1.0d-7
 !-----------------------------------------------------------------------
   integer, intent(in) :: ix, jx, kx
   real(8), intent(in) :: U(ix,jx,kx,var1)
   real(8), intent(in) :: V(ix,jx,kx,var2)
+  logical, intent(in) :: solid(ix,jx,kx)  ! cells of the body carry no plasma waves
   real(8), intent(in) :: dx, cfl
   real(8), intent(out) :: vmax, dt
 !-----------------------------------------------------------------------
@@ -21,7 +27,7 @@ subroutine set_dt(U,V,vmax,dt,dx,cfl,ix,jx,kx)
   is = min(2,ix); ie = max(1,ix-1)
   js = min(2,jx); je = max(1,jx-1)
   ks = min(2,kx); ke = max(1,kx-1)
-  vmax = -1.d0
+  vmax = 1.d-30
 ! vtmp = 0.d0
 
 !$omp parallel do private(i,j,k,B2,f1,f2,vfx,vfy,vfz) reduction(max:vmax)
@@ -29,6 +35,10 @@ subroutine set_dt(U,V,vmax,dt,dx,cfl,ix,jx,kx)
   do j=js,je
   do i=is,ie
 
+     if( solid(i,j,k) ) then
+        vtmp(i,j,k) = 0.d0
+        cycle
+     endif
      B2 = dot_product( U(i,j,k,bx:bz), U(i,j,k,bx:bz) )
      f1 = gamma * V(i,j,k,pr)
 
@@ -59,9 +69,6 @@ subroutine set_dt(U,V,vmax,dt,dx,cfl,ix,jx,kx)
 
 ! error check
   if( dt < dtmin ) then
-     if( vmax < 0.d0 ) then
-        write(6,*) 'Potential error in OpenMP/reduction ...'
-     endif
      mymax = maxloc(vtmp)
      imax = mymax(1); jmax = mymax(2); kmax = mymax(3)
      write(6,*) ' dt is too small : ', dt, ' < ', dtmin
@@ -72,3 +79,5 @@ subroutine set_dt(U,V,vmax,dt,dx,cfl,ix,jx,kx)
 
   return
 end subroutine set_dt
+
+end module set_dt_mod

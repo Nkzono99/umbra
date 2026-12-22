@@ -1,5 +1,9 @@
+! Modified for UMBRA (2026-12-23): halo types span all four array dimensions (they
+! described only the first variable), mpi_init/mpi_finalize moved to the caller.
+! Origin: OpenMHD 3D_basic/parallel.f90, 5ac10be.
 module parallel
   use mpi_f08
+  use umbra_param, only : var1
   implicit none
 
   ! 3-D domain
@@ -51,7 +55,6 @@ contains
 
   subroutine parallel_init(my_sizes,my_periods,ix,jx,kx)
     use, intrinsic :: iso_c_binding, only : c_f_pointer, c_ptr
-    include 'param.h'
     integer, intent(in) :: my_sizes(ndims)
     logical, intent(in) :: my_periods(ndims)
     integer, intent(in) :: ix, jx, kx
@@ -62,8 +65,6 @@ contains
     integer :: sizes(ndims+1), halo_sizes(ndims+1)
     integer(kind=mpi_address_kind) :: msize
     type(c_ptr) :: baseptr1, baseptr2, baseptr3
-
-    call mpi_init()
 
     cart3d%sizes(:) = my_sizes(:)
     cart3d%coords(:)  = 0
@@ -95,28 +96,28 @@ contains
     ! Halo datatypes
     sizes = (/ix,jx,kx,var1/)
     halo_sizes = (/1,jx,kx,var1/)
-    call mpi_type_create_subarray(3,sizes,halo_sizes,(/0,0,0,0/),mpi_order_fortran,mpi_real8,type_w1)
-    call mpi_type_create_subarray(3,sizes,halo_sizes,(/1,0,0,0/),mpi_order_fortran,mpi_real8,type_w2)
-    call mpi_type_create_subarray(3,sizes,halo_sizes,(/ix-2,0,0,0/),mpi_order_fortran,mpi_real8,type_e2)
-    call mpi_type_create_subarray(3,sizes,halo_sizes,(/ix-1,0,0,0/),mpi_order_fortran,mpi_real8,type_e1)
+    call mpi_type_create_subarray(4,sizes,halo_sizes,(/0,0,0,0/),mpi_order_fortran,mpi_real8,type_w1)
+    call mpi_type_create_subarray(4,sizes,halo_sizes,(/1,0,0,0/),mpi_order_fortran,mpi_real8,type_w2)
+    call mpi_type_create_subarray(4,sizes,halo_sizes,(/ix-2,0,0,0/),mpi_order_fortran,mpi_real8,type_e2)
+    call mpi_type_create_subarray(4,sizes,halo_sizes,(/ix-1,0,0,0/),mpi_order_fortran,mpi_real8,type_e1)
     call mpi_type_commit(type_w1)
     call mpi_type_commit(type_w2)
     call mpi_type_commit(type_e2)
     call mpi_type_commit(type_e1)
     halo_sizes = (/ix,1,kx,var1/)
-    call mpi_type_create_subarray(3,sizes,halo_sizes,(/0,0,0,0/),mpi_order_fortran,mpi_real8,type_s1)
-    call mpi_type_create_subarray(3,sizes,halo_sizes,(/0,1,0,0/),mpi_order_fortran,mpi_real8,type_s2)
-    call mpi_type_create_subarray(3,sizes,halo_sizes,(/0,jx-2,0,0/),mpi_order_fortran,mpi_real8,type_n2)
-    call mpi_type_create_subarray(3,sizes,halo_sizes,(/0,jx-1,0,0/),mpi_order_fortran,mpi_real8,type_n1)
+    call mpi_type_create_subarray(4,sizes,halo_sizes,(/0,0,0,0/),mpi_order_fortran,mpi_real8,type_s1)
+    call mpi_type_create_subarray(4,sizes,halo_sizes,(/0,1,0,0/),mpi_order_fortran,mpi_real8,type_s2)
+    call mpi_type_create_subarray(4,sizes,halo_sizes,(/0,jx-2,0,0/),mpi_order_fortran,mpi_real8,type_n2)
+    call mpi_type_create_subarray(4,sizes,halo_sizes,(/0,jx-1,0,0/),mpi_order_fortran,mpi_real8,type_n1)
     call mpi_type_commit(type_s1)
     call mpi_type_commit(type_s2)
     call mpi_type_commit(type_n2)
     call mpi_type_commit(type_n1)
     halo_sizes = (/ix,jx,1,var1/)
-    call mpi_type_create_subarray(3,sizes,halo_sizes,(/0,0,0,0/),mpi_order_fortran,mpi_real8,type_d1)
-    call mpi_type_create_subarray(3,sizes,halo_sizes,(/0,0,1,0/),mpi_order_fortran,mpi_real8,type_d2)
-    call mpi_type_create_subarray(3,sizes,halo_sizes,(/0,0,kx-2,0/),mpi_order_fortran,mpi_real8,type_u2)
-    call mpi_type_create_subarray(3,sizes,halo_sizes,(/0,0,kx-1,0/),mpi_order_fortran,mpi_real8,type_u1)
+    call mpi_type_create_subarray(4,sizes,halo_sizes,(/0,0,0,0/),mpi_order_fortran,mpi_real8,type_d1)
+    call mpi_type_create_subarray(4,sizes,halo_sizes,(/0,0,1,0/),mpi_order_fortran,mpi_real8,type_d2)
+    call mpi_type_create_subarray(4,sizes,halo_sizes,(/0,0,kx-2,0/),mpi_order_fortran,mpi_real8,type_u2)
+    call mpi_type_create_subarray(4,sizes,halo_sizes,(/0,0,kx-1,0/),mpi_order_fortran,mpi_real8,type_u1)
     call mpi_type_commit(type_d1)
     call mpi_type_commit(type_d2)
     call mpi_type_commit(type_u2)
@@ -246,13 +247,11 @@ contains
     call mpi_type_free(type_d2)
     call mpi_type_free(type_u1)
     call mpi_type_free(type_u2)
-    call mpi_finalize()
   
   end subroutine parallel_finalize
 
 
   subroutine parallel_exchange(U,ix,jx,kx,dir)
-    include 'param.h'
     integer, intent(in) :: ix, jx, kx
     real(8), intent(inout) :: U(ix,jx,kx,var1)
     ! direction [input]: 1 (X), 2 (Y), 3 (Z)
@@ -447,7 +446,6 @@ contains
 
 
   subroutine parallel_exchange2(VL,VR,ix,jx,kx,dir)
-    include 'param.h'
     integer, intent(in) :: ix, jx, kx
     real(8), intent(inout) :: VL(ix,jx,kx,var1)  ! left values (VL)
     real(8), intent(inout) :: VR(ix,jx,kx,var1)  ! right values (VR)
