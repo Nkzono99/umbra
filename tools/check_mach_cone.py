@@ -54,8 +54,8 @@ def main(path, out, gamma=5 / 3):
             at = np.argmin(abs(s.x - 5))
             print(f"{name}: x = {s.x[at]:.2f}, density change {level:.0%} at {lab} = {e[at]:.3f}, front at {line[at]:.3f}")
         a.plot(s.x[s.x > 0], line[s.x > 0], "k--", lw=1.2)
-        a.annotate(f"fast-mode front, {np.degrees(m):.1f}°", (2.2, (1 + 2.2 * np.sin(m)) / np.cos(m)), xytext=(-10, 14),
-                   textcoords="offset points", ha="right", fontsize=9)
+        a.annotate(f"fast-mode front, {np.degrees(m):.1f}°", (4.0, (1 + 4.0 * np.sin(m)) / np.cos(m)), xytext=(20, -62),
+                   textcoords="offset points", fontsize=9, arrowprops=dict(arrowstyle="-", color="#808080", lw=0.8))
         a.set_title(name, fontsize=11)
         a.set_xlabel("x / R (downstream)")
         a.set_ylabel(f"{lab} / R")

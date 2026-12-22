@@ -26,11 +26,13 @@ Seiji Zenitani 氏の [OpenMHD](https://github.com/zenitani/OpenMHD)（`3D_basic
 ## 使い方
 
 ```bash
-make                      # Intel MPI（mpiifx）。GNU なら make FC=mpif90 GNU=1
+make                      # Intel MPI（mpiifx）
 mkdir -p run/data && cp examples/moon.nml run/ && cd run
 mpirun -n 16 ../build/umbra moon.nml       # KUDPC では sbatch の中で srun を使う
 python3 ../tools/plot_moon.py data/field-00002.dat slices.png
 ```
+
+build は Intel の mpiifx（2023.2）で確かめた。GNU 用の設定（`make FC=mpif90 GNU=1`）は Makefile に置いてあるが、まだ通したことがない。
 
 入力の項目と既定値は `src/config.f90` の先頭にある。領域の分割は `np` を書かなければ自動で決まる（`n` を割り切る数にする）。
 出力は `tools/umbra_io.py` の `Snapshot` で読む。
@@ -44,8 +46,12 @@ python3 ../tools/plot_moon.py data/field-00002.dat slices.png
 
 ## 分かっている限界
 
-- **表面が階段状なので、吸収量が幾何断面より多い。** 流れに平行な段の側面も音速の流れを吸うため。格子を細かくすると減る。
-- **天体の抵抗は有限で、`rm_body`（= UR/η）が 0 の極限が絶縁体。** 前面と後面の磁場の差は、おおよそ 2 × `rm_body` × B。
+- **表面が階段状なので、吸収量が幾何断面より多い。** 流れに平行な段の側面も音速の流れを吸うため。dx = 0.1 R で 6.7%、0.05 R で 4.7% 多い
+  （段の投影面積の分は 0.6%）。
+- **後流の軸上の密度は収束していない。** x = 4 R と 6 R で、dx を 0.1 R から 0.05 R にすると 0.066 → 0.044、0.135 → 0.069（上流比）と変わる。
+  両側から来た流れがぶつかる薄い層が数セルしか無い。軸上の磁場の差は 1% 以内。
+- **天体の抵抗は有限で、`rm_body`（= UR/η）が 0 の極限が絶縁体。** dx = 0.1 R の試験では、`rm_body` を 0.05 から 0.2 に
+  すると、内部の前面の磁場が上流の 0.97 倍から 1.05 倍に、後面が 1.08 倍から 1.04 倍に変わり、後流の軸上（x = 2〜6 R）の変化は 1% 以内だった。
 - **拡散の時間積分は 1 次。** 天体の中の磁場が速く変わる問題では時間刻みを確かめる。
 - **MHD なので、磁力線に沿う膨張はイオン音波の流体の膨張になる。** 実際の後流の速度分布の異方性や両側からのビームは出ない。
 
