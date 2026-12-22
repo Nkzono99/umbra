@@ -1,1 +1,0 @@
-../2D_basic/parallel.f90

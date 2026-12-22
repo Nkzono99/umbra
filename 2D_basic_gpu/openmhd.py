@@ -1,1 +1,0 @@
-../visualization/openmhd2d.py
