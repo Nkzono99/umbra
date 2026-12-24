@@ -1,23 +1,32 @@
 !-----------------------------------------------------------------------
-!  Ghost cells: exchange between ranks, then the outer boundaries.
+!  Ghost cells: copies from the other ranks, then the outer boundaries.
 !-----------------------------------------------------------------------
 module boundary
   use umbra_param
-  use config, only : bc_lo, bc_hi, p_wind, b_wind
+  use config, only : n, bc_lo, bc_hi, p_wind, b_wind
   use parallel
+  use boxes
   implicit none
+  type(plan), private :: ghosts
+  integer, private :: l(3), h(3)             ! first and last cell of the arrays of this rank
 
 contains
+
+  subroutine boundary_init()
+    call make_plan(ghosts,b1,b2,b1,b2,ng,n,periodic,ghosts=.true.,corners=.true.)
+    l = b1(:,myrank)-ng;  h = b2(:,myrank)+ng
+  end subroutine boundary_init
 
   ! All ghost cells of the state, edges and corners included.
   subroutine fill_ghosts(U,ix,jx,kx)
     integer, intent(in) :: ix, jx, kx
     real(8), intent(inout) :: U(ix,jx,kx,var1)
     integer :: d
+    call send(ghosts,U,l,h,var1)
+    call receive(ghosts,U,l,h,var1)
     do d=1,3
-       call exchange(U,(/1,1,1/),(/ix,jx,kx/),var1,(/ix,jx,kx/),d,ng,(/.true.,.true./))
-       if( cart3d%coords(d) == 0 )                 call outer(U,ix,jx,kx,d,1,bc_lo(d))
-       if( cart3d%coords(d) == cart3d%sizes(d)-1 ) call outer(U,ix,jx,kx,d,2,bc_hi(d))
+       if( l(d)+ng == 1 )    call outer(U,ix,jx,kx,d,1,bc_lo(d))
+       if( h(d)-ng == n(d) ) call outer(U,ix,jx,kx,d,2,bc_hi(d))
     enddo
   end subroutine fill_ghosts
 
@@ -25,14 +34,14 @@ contains
     integer, intent(in) :: ix, jx, kx, d, side
     real(8), intent(inout) :: U(ix,jx,kx,var1)
     character(*), intent(in) :: kind
-    integer :: g, c, m, l
+    integer :: g, c, m, i
     real(8) :: w(var1)
     if( kind == 'periodic' ) return
     w = wind_state()
     m = size(U,d)
     c = merge(ng+1, m-ng, side==1)
-    do l=1,ng
-       g = merge(l, m+1-l, side==1)
+    do i=1,ng
+       g = merge(i, m+1-i, side==1)
        if( kind == 'outflow' ) then
           select case(d)
           case(1); U(g,:,:,:) = U(c,:,:,:)

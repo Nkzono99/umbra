@@ -1,79 +1,135 @@
 !-----------------------------------------------------------------------
-!  Ranks on a Cartesian grid and the exchange of ghost cells.
-!  The rank grid follows OpenMHD (S. Zenitani, 3D_basic/parallel.f90, 5ac10be).
+!  Copies between two sets of boxes, each rank holding one box of a set.
+!
+!  A set is given by the first and the last cell of every rank's box, in
+!  indices of the whole domain (1:n). The boxes of a set do not overlap;
+!  a rank whose last cell lies before the first holds nothing. A plan lists
+!  the pieces that go from one set to another, each a box itself; with the
+!  same set on both sides, widened by w cells, it fills ghost cells.
 !-----------------------------------------------------------------------
 module parallel
   use mpi_f08
-  use umbra_param, only : ng
   implicit none
-  integer, parameter :: ndims = 3
+  integer :: myrank = 0, nproc = 1
 
-  type :: mycoords
-     type(mpi_comm) :: comm
-     integer :: sizes(ndims), coords(ndims)
-     logical :: periods(ndims)
-  end type mycoords
-  type(mycoords) :: cart3d
-  integer :: myrank = 0
-  integer :: nbr(2,ndims)          ! ranks on the low and the high side of each direction
+  type piece
+     integer :: rank, tag, a1(3), a2(3)        ! the other rank; the cells, in the indices of the array here
+     integer :: at                             ! cells in the buffer before it
+  end type piece
+  type plan
+     type(piece), allocatable :: out(:), in(:)
+     integer :: n_out = 0, n_in = 0            ! cells in all
+  end type plan
+
+  real(8), allocatable, private :: outbox(:), inbox(:)
+  type(mpi_request), allocatable, private :: req(:)
+  integer, private :: nreq = 0
 
 contains
 
-  subroutine parallel_init(sizes,periods)
-    integer, intent(in) :: sizes(ndims)
-    logical, intent(in) :: periods(ndims)
-    integer :: d
-    cart3d%sizes = sizes;  cart3d%periods = periods
-    call mpi_cart_create(mpi_comm_world, ndims, sizes, periods, .true., cart3d%comm)
-    call mpi_comm_rank(cart3d%comm, myrank)
-    call mpi_cart_coords(cart3d%comm, myrank, ndims, cart3d%coords)
-    do d=1,ndims
-       call mpi_cart_shift(cart3d%comm, d-1, 1, nbr(1,d), nbr(2,d))
-    enddo
+  subroutine parallel_init()
+    call mpi_init()
+    call mpi_comm_rank(mpi_comm_world, myrank)
+    call mpi_comm_size(mpi_comm_world, nproc)
   end subroutine parallel_init
 
   !---------------------------------------------------------------------
-  !  Fill w ghost layers of A(:,:,:,1:nv) on both sides of direction d from
-  !  the neighbours. m: cells of the block with its ghosts. A holds the cells
-  !  l:h of it, all of which are taken across the other two directions.
-  !  on(1:2) switches the low and the high side.
+  !  Every rank r wants the cells of d1(:,r):d2(:,r) widened by w, and
+  !  holds s1(:,r):s2(:,r). Across a periodic side the cells repeat.
+  !  ghosts: both sets are the same, so a rank needs none of its own cells.
+  !  corners = .false. leaves out pieces that lie outside in all directions.
   !---------------------------------------------------------------------
-  subroutine exchange(A,l,h,nv,m,d,w,on)
-    integer, intent(in) :: l(3), h(3), nv, m(3), d, w
-    real(8), intent(inout) :: A(l(1):h(1),l(2):h(2),l(3):h(3),nv)
-    logical, intent(in) :: on(2)
-    real(8), allocatable, save :: buf(:,:)        ! send low, send high, receive low, receive high
-    type(mpi_request) :: r(4)
-    integer :: s, a1(3), a2(3), ncell
+  subroutine make_plan(p,s1,s2,d1,d2,w,n,periodic,ghosts,corners)
+    type(plan), intent(out) :: p
+    integer, intent(in) :: s1(3,0:nproc-1), s2(3,0:nproc-1), d1(3,0:nproc-1), d2(3,0:nproc-1), w, n(3)
+    logical, intent(in) :: periodic(3), ghosts, corners
+    integer :: t(3), last(3), i, j, k, tag, r
+    allocate( p%out(0), p%in(0) )
+    last = merge( 1, 0, periodic )
+    do k=-last(3),last(3); do j=-last(2),last(2); do i=-last(1),last(1)
+       t = (/i,j,k/)*n;  tag = 14 + i + 3*j + 9*k
+       do r=0,nproc-1
+          if( ghosts .and. r == myrank .and. all( t == 0 ) ) cycle
+          call add( p%out, p%n_out, r, myrank, r, -t )   ! in the indices of the sender
+          call add( p%in,  p%n_in,  r, r, myrank, 0*t )  ! in those of the receiver
+       enddo
+    enddo; enddo; enddo
 
-    a1 = l;  a2 = h;  a1(d) = 1;  a2(d) = w
-    ncell = nv*product( a2-a1+1 )
-    if( ncell <= 0 .or. .not. any(on) ) return
-    if( allocated(buf) ) then
-       if( size(buf,1) < ncell ) deallocate(buf)
+  contains
+
+    ! The cells rank `to` wants of rank `from`, both shifted by v from the indices of the receiver.
+    subroutine add(list,cells,other,from,to,v)
+      type(piece), allocatable, intent(inout) :: list(:)
+      integer, intent(inout) :: cells
+      integer, intent(in) :: other, from, to, v(3)
+      integer :: a1(3), a2(3)
+      if( any( s1(:,from) > s2(:,from) ) .or. any( d1(:,to) > d2(:,to) ) ) return
+      a1 = max( s1(:,from)+t, d1(:,to)-w );  a2 = min( s2(:,from)+t, d2(:,to)+w )
+      if( any( a1 > a2 ) ) return
+      if( .not. corners .and. all( a1 > d2(:,to) .or. a2 < d1(:,to) ) ) return
+      list = [ list, piece( other, tag, a1+v, a2+v, cells ) ]
+      cells = cells + product( a2-a1+1 )
+    end subroutine add
+
+  end subroutine make_plan
+
+  ! Start a copy of nv variables: A(l:h) holds the sender's box. receive() with the same plan ends it.
+  subroutine send(p,A,l,h,nv)
+    type(plan), intent(in) :: p
+    integer, intent(in) :: l(3), h(3), nv
+    real(8), intent(in) :: A(*)
+    integer :: i
+    call grow( outbox, nv*p%n_out );  call grow( inbox, nv*p%n_in )
+    if( allocated(req) ) then
+       if( size(req) < size(p%out)+size(p%in) ) deallocate( req )
     endif
-    if( .not. allocated(buf) ) allocate( buf(ncell,4) )
-
-    r = mpi_request_null
-    do s=1,2
-       if( on(s) ) call mpi_irecv(buf(1,2+s),ncell,mpi_real8,nbr(s,d),10+s,cart3d%comm,r(s))
+    if( .not. allocated(req) ) allocate( req(size(p%out)+size(p%in)) )
+    nreq = 0
+    do i=1,size(p%in)
+       if( p%in(i)%rank == myrank ) cycle
+       nreq = nreq+1
+       call mpi_irecv(inbox(nv*p%in(i)%at+1),nv*cells(p%in(i)),mpi_real8,p%in(i)%rank,p%in(i)%tag,mpi_comm_world,req(nreq))
     enddo
-    do s=1,2
-       if( .not. on(s) ) cycle
-       if( nbr(s,d) /= mpi_proc_null ) then
-          a1(d) = merge( ng+1, m(d)-ng-w+1, s==1 );  a2(d) = a1(d)+w-1
-          call pack(buf(1,s),A,l,h,nv,a1,a2)
+    do i=1,size(p%out)
+       call pack( outbox(nv*p%out(i)%at+1), A, l, h, nv, p%out(i)%a1, p%out(i)%a2 )
+       if( p%out(i)%rank == myrank ) cycle
+       nreq = nreq+1
+       call mpi_isend(outbox(nv*p%out(i)%at+1),nv*cells(p%out(i)),mpi_real8,p%out(i)%rank,p%out(i)%tag,mpi_comm_world,req(nreq))
+    enddo
+  end subroutine send
+
+  subroutine receive(p,A,l,h,nv)
+    type(plan), intent(in) :: p
+    integer, intent(in) :: l(3), h(3), nv
+    real(8), intent(inout) :: A(*)
+    integer :: i, j
+    call mpi_waitall(nreq,req,mpi_statuses_ignore)
+    do i=1,size(p%in)
+       if( p%in(i)%rank /= myrank ) then
+          call unpack( inbox(nv*p%in(i)%at+1), A, l, h, nv, p%in(i)%a1, p%in(i)%a2 )
+       else
+          do j=1,size(p%out)
+             if( p%out(j)%rank == myrank .and. p%out(j)%tag == p%in(i)%tag ) &
+                  call unpack( outbox(nv*p%out(j)%at+1), A, l, h, nv, p%in(i)%a1, p%in(i)%a2 )
+          enddo
        endif
-       call mpi_isend(buf(1,s),ncell,mpi_real8,nbr(s,d),13-s,cart3d%comm,r(2+s))  ! arrives on the other side
     enddo
-    call mpi_waitall(4,r,mpi_statuses_ignore)
-    do s=1,2
-       if( .not. on(s) .or. nbr(s,d) == mpi_proc_null ) cycle
-       a1(d) = merge( ng-w+1, m(d)-ng+1, s==1 );  a2(d) = a1(d)+w-1
-       call unpack(buf(1,2+s),A,l,h,nv,a1,a2)
-    enddo
+  end subroutine receive
 
-  end subroutine exchange
+  pure integer function cells(q)
+    type(piece), intent(in) :: q
+    cells = product( q%a2-q%a1+1 )
+  end function cells
+
+  subroutine grow(b,m)
+    real(8), allocatable, intent(inout) :: b(:)
+    integer, intent(in) :: m
+    if( allocated(b) ) then
+       if( size(b) >= m ) return
+       deallocate( b )
+    endif
+    allocate( b(max(m,1)) )
+  end subroutine grow
 
   ! The cells a1:a2 of A, to and from a contiguous buffer.
   subroutine pack(b,A,l,h,nv,a1,a2)

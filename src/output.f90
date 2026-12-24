@@ -10,6 +10,8 @@
 module output
   use umbra_param
   use parallel
+  use boxes, only : b1, b2
+  use config, only : n
   implicit none
 
 contains
@@ -21,12 +23,12 @@ contains
     m = (/ix,jx,kx/)
     do d=1,3
        ! the file keeps one of the ghost layers around the whole domain
-       l = merge( ng, ng+1, cart3d%coords(d) == 0 )
-       h = merge( m(d)-ng+1, m(d)-ng, cart3d%coords(d) == cart3d%sizes(d)-1 )
-       nf(d)     = cart3d%sizes(d)*(m(d)-2*ng) + 2
+       l = merge( ng, ng+1, b1(d,myrank) == 1 )
+       h = merge( m(d)-ng+1, m(d)-ng, b2(d,myrank) == n(d) )
+       nf(d)     = n(d)+2
        sub(d)    = h-l+1
        mstart(d) = l-1
-       fstart(d) = cart3d%coords(d)*(m(d)-2*ng) + l-ng
+       fstart(d) = b1(d,myrank)-1 + l-ng
     enddo
   end subroutine local_part
 
@@ -41,7 +43,7 @@ contains
     real(8), allocatable :: c(:)
 
     call local_part(ix,jx,kx,nf,sub,fs,ms)
-    call mpi_file_open(cart3d%comm, filename, mpi_mode_wronly+mpi_mode_create, mpi_info_null, fh)
+    call mpi_file_open(mpi_comm_world, filename, mpi_mode_wronly+mpi_mode_create, mpi_info_null, fh)
     disp = 0
     call mpi_file_set_size(fh, disp)
     disp = 20 + 8_mpi_offset_kind*sum(nf)
@@ -75,7 +77,7 @@ contains
        at = 20;  call mpi_file_write_at(fh, at, c, size(c), mpi_real8, mpi_status_ignore)
        call mpi_file_close(fh)
     endif
-    call mpi_barrier(cart3d%comm)
+    call mpi_barrier(mpi_comm_world)
   end subroutine write_snapshot
 
   ! The caller fills the ghost cells.
@@ -90,7 +92,7 @@ contains
     integer(mpi_offset_kind) :: disp
 
     call local_part(ix,jx,kx,nf,sub,fs,ms)
-    call mpi_file_open(cart3d%comm, filename, mpi_mode_rdonly, mpi_info_null, fh, err)
+    call mpi_file_open(mpi_comm_world, filename, mpi_mode_rdonly, mpi_info_null, fh, err)
     if( err /= mpi_success ) call stop_all('cannot open '//trim(filename))
     disp = 0;  call mpi_file_read_at_all(fh, disp, t, 1, mpi_real8, mpi_status_ignore)
     disp = 8;  call mpi_file_read_at_all(fh, disp, g0, 3, mpi_integer, mpi_status_ignore)

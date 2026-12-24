@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Verification of UMBRA against exact solutions, symmetries and OpenMHD.
 
-    python3 tests/run_tests.py --work DIR [--launch "srun --exact -n {n}"] [--jobs 8]
+    python3 tests/run_tests.py --work DIR [--launch "srun --exact -n {n}"] [--jobs 16]
                                [--openmhd field-00001.dat] [--only NAME ...]
 
 Every case is a separate small run; cases run side by side (--jobs ranks at a time).
@@ -26,7 +26,7 @@ A.add_argument("--work", type=Path, required=True)
 A.add_argument("--exe", type=Path, default=ROOT / "build/umbra")
 A.add_argument("--exe-debug", type=Path, default=ROOT / "build-debug/umbra")
 A.add_argument("--launch", default="mpirun -n {n}")
-A.add_argument("--jobs", type=int, default=8)
+A.add_argument("--jobs", type=int, default=16)
 A.add_argument("--openmhd", type=Path)
 A.add_argument("--only", nargs="*")
 ARGS = A.parse_args()
@@ -196,17 +196,15 @@ def uniform():
 
 
 def ranks():
-    """1 and 8 ranks give the same bits; a restart continues the same run."""
-    eight = dict(MOON, grid=dict(MOON["grid"], np=[2, 2, 2]))
-    with ThreadPoolExecutor(2) as ex:
-        a = ex.submit(run, "moon-1", MOON, 1)
-        b = ex.submit(run, "moon-8", eight, 8)
-        a, b = a.result()(2), b.result()(2)
-    e = worst(a, b)
+    """Any number of ranks, cut equally or by the work, gives the same bits; a restart continues the same run."""
+    cuts = [(1, MOON), (8, dict(MOON, grid=dict(MOON["grid"], np=[2, 2, 2]))), (7, MOON), (16, MOON)]
+    with ThreadPoolExecutor(len(cuts)) as ex:
+        a, *others = ex.map(lambda c: run(f"moon-{c[0]}", c[1], c[0])(2), cuts)
+    e = max(worst(a, b) for b in others)
     run("moon-r", dict(MOON, time=dict(MOON["time"], tend=1.05)), 1)
     c = run("moon-r", dict(MOON, time=dict(MOON["time"], restart=1)), 1, keep=True)(2)
     r = worst(a, c)
-    return e == 0.0 and r < 1e-12, f"8 ranks vs 1: {e:.1e}; restart vs continuous: {r:.1e}"
+    return e == 0.0 and r < 1e-12, f"7, 8 and 16 ranks vs 1: {e:.1e}; restart vs continuous: {r:.1e}"
 
 
 def symmetry():

@@ -29,6 +29,11 @@ module body_mod
 
 contains
 
+  elemental logical function in_body(x,y,z)
+    real(8), intent(in) :: x, y, z
+    in_body = x**2 + y**2 + z**2 < 1.d0
+  end function in_body
+
   subroutine body_init(on,x,y,z,ix,jx,kx,p_ref)
     logical, intent(in) :: on
     integer, intent(in) :: ix, jx, kx
@@ -38,7 +43,7 @@ contains
     solid = .false.
     if( on ) then
        do k=1,kx; do j=1,jx; do i=1,ix
-          solid(i,j,k) = x(i)**2 + y(j)**2 + z(k)**2 < 1.d0
+          solid(i,j,k) = in_body(x(i),y(j),z(k))
        enddo; enddo; enddo
     endif
     call body_rows(ix,jx,kx)

@@ -5,6 +5,7 @@
 !  3D_basic/mainp.f90 at 5ac10be. GNU GPL version 3 or later, see LICENSE.
 !  Modified 2026-12-23: run-time input, outer boundaries, body, diffusion.
 !  Modified 2026-12-24: two ghost layers, row-wise fluxes (sweep.f90).
+!  Modified 2026-12-24: boxes of any size, cut by the work in them (boxes.f90).
 !
 !  usage: umbra input.nml
 !-----------------------------------------------------------------------
@@ -12,6 +13,7 @@ program umbra
   use umbra_param
   use config
   use parallel
+  use boxes
   use boundary
   use body_mod
   use diffusion
@@ -22,7 +24,7 @@ program umbra
   use sweep
   implicit none
 
-  integer :: ix, jx, kx, sizes(3), nproc, step, n_output, nfloor
+  integer :: ix, jx, kx, m(3), step, n_output, nfloor
   real(8) :: t, dt, dt0, ch, t_output, t_rate, rho_added, wall0
   logical :: root
   character(256) :: arg
@@ -34,23 +36,19 @@ program umbra
   character(10), parameter :: clock_name(6) = (/'fluxes    ','primitives','ghosts    ','body      ','dt, log   ','output    '/)
   real(8) :: clock(6) = 0.d0, clock0
 
-  call mpi_init()
-  call mpi_comm_size(mpi_comm_world, nproc)
+  call parallel_init()
+  root = myrank == 0
   call get_command_argument(1, arg)
   if( len_trim(arg) == 0 ) call fail('usage: umbra input.nml')
   call read_config(arg)
   call set_param(gamma_gas, rho_min, p_min)
 
-  sizes = np
-  if( any( sizes <= 0 ) ) call choose_ranks(nproc,n,sizes)
-  if( product(sizes) /= nproc ) call fail('np does not match the number of MPI ranks')
-  if( any( mod(n,sizes) /= 0 ) ) call fail('n must be divisible by np')
-  if( any( n/sizes < ng ) ) call fail('fewer cells per rank than ghost layers')
-  ix = n(1)/sizes(1)+2*ng;  jx = n(2)/sizes(2)+2*ng;  kx = n(3)/sizes(3)+2*ng
-  call parallel_init(sizes, bc_lo == 'periodic')
-  root = myrank == 0
+  call divide_domain()
+  call boundary_init()
+  m = b2(:,myrank)-b1(:,myrank)+1 + 2*ng
+  ix = m(1);  jx = m(2);  kx = m(3)
 
-  x = cell_centres(1,ix);  y = cell_centres(2,jx);  z = cell_centres(3,kx)
+  x = my_centres(1);  y = my_centres(2);  z = my_centres(3)
   allocate( U(ix,jx,kx,var1), U1(ix,jx,kx,var1), V(ix,jx,kx,var2) )
   V = 0.d0;  U1 = 0.d0
   call sweep_init(ix,jx,limiter_type,flux_type,common_bn)
@@ -127,22 +125,73 @@ program umbra
 
 contains
 
-  ! Cell centres of this rank with its ghost cells, the values written to the snapshots.
-  function cell_centres(d,m) result(c)
-    integer, intent(in) :: d, m
-    real(8) :: c(m), g(0:n(d)+3)
-    integer :: i0
-    g(1:n(d)+2) = coordinates(n(d)+2,lo(d),dx)
-    g(0) = g(1)-dx;  g(n(d)+3) = g(n(d)+2)+dx
-    i0 = cart3d%coords(d)*(m-2*ng)
-    c = g(i0:i0+m-1)
-  end function cell_centres
+  ! Cell centres i1:i2 in direction d, the values written to the snapshots; from -1 to n+2.
+  function centres(d,i1,i2) result(c)
+    integer, intent(in) :: d, i1, i2
+    real(8) :: c(i1:i2), g(-1:n(d)+2)
+    g(0:n(d)+1) = coordinates(n(d)+2,lo(d),dx)
+    g(-1) = g(0)-dx;  g(n(d)+2) = g(n(d)+1)+dx
+    c = g(i1:i2)
+  end function centres
+
+  ! Where the body is, and with that the boxes of all ranks.
+  subroutine divide_domain()
+    logical, allocatable :: inside(:,:,:)
+    real(8), allocatable :: xg(:), yg(:), zg(:)
+    real(8) :: near(3)
+    integer :: g1(3), g2(3), j, k, s
+    allocate( xg(-1:n(1)+2), yg(-1:n(2)+2), zg(-1:n(3)+2) )
+    xg = centres(1,-1,n(1)+2);  yg = centres(2,-1,n(2)+2);  zg = centres(3,-1,n(3)+2)
+    g1 = 1;  g2 = 0;  s = 0
+    if( problem == 'decay' ) then                ! solid everywhere
+       g1 = 0;  g2 = n+1
+       s = stages_for(cfl*dx,eta_body,dx)
+    elseif( body ) then
+       near = (/ minval(xg**2), minval(yg**2), minval(zg**2) /)
+       call extent(xg,near(2)+near(3),g1(1),g2(1))
+       call extent(yg,near(3)+near(1),g1(2),g2(2))
+       call extent(zg,near(1)+near(2),g1(3),g2(3))
+       if( all( g1 <= g2 ) ) then
+          if( any( .not.( bc_lo == 'periodic' ) .and. ( g1 < 3 .or. g2 > n-2 ) ) ) &
+               call fail('the body needs two cells of plasma between it and the outer boundaries')
+          g1 = max( g1-2, 0 );  g2 = min( g2+2, n+1 )
+          ! waves in the thin wake are faster than in the wind: dt falls to about 0.4 of that at the start
+          s = stages_for(0.4d0*cfl*dx/(1.d0+sqrt(gamma*p_wind+sum(b_wind**2))),eta_body,dx)
+       endif
+    endif
+    allocate( inside(g1(1):g2(1),g1(2):g2(2),g1(3):g2(3)) )
+    if( root ) then
+       do k=g1(3),g2(3); do j=g1(2),g2(2)
+          inside(:,j,k) = in_body(xg(g1(1):g2(1)),yg(j),zg(k)) .or. problem == 'decay'
+       enddo; enddo
+    endif
+    call make_boxes(inside,g1,g2,s)
+  end subroutine divide_domain
+
+  ! First and last cell in one direction that has solid cells; rest: the least of the other two squares.
+  subroutine extent(c,rest,first,last)
+    real(8), intent(in) :: c(-1:), rest
+    integer, intent(out) :: first, last
+    integer :: i
+    first = 1;  last = 0
+    do i=1,ubound(c,1)-2
+       if( c(i)**2 + rest >= 1.d0 + 1.d-12 ) cycle   ! round-off may only make the box larger
+       if( last == 0 ) first = i
+       last = i
+    enddo
+  end subroutine extent
+
+  function my_centres(d) result(c)
+    integer, intent(in) :: d
+    real(8), allocatable :: c(:)
+    c = centres(d,b1(d,myrank)-ng,b2(d,myrank)+ng)
+  end function my_centres
 
   subroutine new_dt()
     real(8), parameter :: dtmin = 1.d-7
     ch = fastest(U,V,solid,ix,jx,kx)
     call lap(c_prim)
-    call mpi_allreduce(mpi_in_place,ch,1,mpi_real8,mpi_max,cart3d%comm)
+    call mpi_allreduce(mpi_in_place,ch,1,mpi_real8,mpi_max,mpi_comm_world)
     dt = cfl*dx/ch
     if( problem == 'decay' ) then   ! no waves in a box of solid cells
        dt = cfl*dx;  ch = 1.d0
@@ -169,9 +218,9 @@ contains
   subroutine print_clock()
     real(8) :: mean(6), low(6), high(6), all
     integer :: i
-    call mpi_reduce(clock,mean,6,mpi_real8,mpi_sum,0,cart3d%comm)
-    call mpi_reduce(clock,low, 6,mpi_real8,mpi_min,0,cart3d%comm)
-    call mpi_reduce(clock,high,6,mpi_real8,mpi_max,0,cart3d%comm)
+    call mpi_reduce(clock,mean,6,mpi_real8,mpi_sum,0,mpi_comm_world)
+    call mpi_reduce(clock,low, 6,mpi_real8,mpi_min,0,mpi_comm_world)
+    call mpi_reduce(clock,high,6,mpi_real8,mpi_max,0,mpi_comm_world)
     all = sum(mean)/nproc/100.d0
     if( root ) write(6,'(a,6(2x,a,f5.1,a,f5.1,a,f5.1,a))') ' time [%], mean (least-most):', &
          ( trim(clock_name(i)), mean(i)/nproc/all, ' (', low(i)/all, '-', high(i)/all, ')', i=1,6 )
@@ -183,8 +232,8 @@ contains
     real(8) :: s(3), rmin, area
     rmin = minval( U(ng+1:ix-ng,ng+1:jx-ng,ng+1:kx-ng,ro), mask=.not.solid(ng+1:ix-ng,ng+1:jx-ng,ng+1:kx-ng) )
     s = (/ dble(nfloor), rho_added*dx**3/max(t-t_rate,1.d-30), absorbed /)
-    call mpi_allreduce(mpi_in_place,s,3,mpi_real8,mpi_sum,cart3d%comm)
-    call mpi_allreduce(mpi_in_place,rmin,1,mpi_real8,mpi_min,cart3d%comm)
+    call mpi_allreduce(mpi_in_place,s,3,mpi_real8,mpi_sum,mpi_comm_world)
+    call mpi_allreduce(mpi_in_place,rmin,1,mpi_real8,mpi_min,mpi_comm_world)
     area = 4.d0*atan(1.d0)
     if( root ) then
        write(6,'(a,i8,a,f11.5,a,es10.3,a,es9.2,a,i9,a,es9.2,a,f8.5,a,i4)') ' step', step-1, ' t', t, ' dt', dt, &
@@ -195,8 +244,12 @@ contains
   end subroutine log_line
 
   subroutine print_header()
+    integer :: cells_of(0:nproc-1)
+    cells_of = product( b2-b1+1, 1 )
     write(6,'(a)') ' UMBRA (derived from OpenMHD; GPLv3)'
-    write(6,'(a,3i6,a,3i4,a,es11.4)') ' cells', n, '   ranks', sizes, '   dx', dx
+    write(6,'(a,3i6,a,es11.4)') ' cells', n, '   dx', dx
+    write(6,'(a,i6,a,i9,a,i9,a,i5)') ' ranks', nproc, '   cells of a rank', minval(cells_of), ' -', maxval(cells_of), &
+         '   ranks for the diffusion', crew
     write(6,'(4a)') ' problem ', trim(problem), '   output in ', trim(outdir)
     if( problem == 'wind' ) then
        write(6,'(a,3f9.5,a,f9.5)') ' upstream B/sqrt(mu0 rho U^2)', b_wind, '   p/(rho U^2)', p_wind
@@ -210,27 +263,5 @@ contains
     integer, intent(in) :: m
     write(snapshot_name,'(2a,i5.5,a)') trim(outdir), '/field-', m, '.dat'
   end function snapshot_name
-
-  ! The factorization of nproc that divides n and has the smallest block surface.
-  subroutine choose_ranks(nproc,n,s)
-    integer, intent(in)  :: nproc, n(3)
-    integer, intent(out) :: s(3)
-    integer :: a, b, c
-    real(8) :: best, e(3)
-    best = huge(1.d0);  s = 0
-    do a=1,nproc
-       if( mod(nproc,a) /= 0 .or. mod(n(1),a) /= 0 .or. n(1)/a < ng ) cycle
-       do b=1,nproc/a
-          if( mod(nproc/a,b) /= 0 .or. mod(n(2),b) /= 0 .or. n(2)/b < ng ) cycle
-          c = nproc/a/b
-          if( mod(n(3),c) /= 0 .or. n(3)/c < ng ) cycle
-          e = dble(n)/(/a,b,c/)
-          if( e(1)*e(2)+e(2)*e(3)+e(3)*e(1) < best ) then
-             best = e(1)*e(2)+e(2)*e(3)+e(3)*e(1);  s = (/a,b,c/)
-          endif
-       enddo
-    enddo
-    if( s(1) == 0 ) call fail('no decomposition of n fits this number of ranks')
-  end subroutine choose_ranks
 
 end program umbra
