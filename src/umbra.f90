@@ -27,7 +27,7 @@ program umbra
 
   integer :: ix, jx, kx, m(3), step, n_output, nfloor
   real(8) :: t, dt, dt0, ch, t_output, t_rate, rho_added, wall0
-  logical :: root, snapshot
+  logical :: root, snapshot, busy   ! busy: a rank still writes a snapshot
   character(256) :: arg, line   ! line: of the standard output
   real(8), allocatable :: x(:), y(:), z(:)
   real(8), allocatable, dimension(:,:,:,:) :: U, U1, V
@@ -81,11 +81,8 @@ program umbra
      call u2v(U,V,ix,jx,kx,nfloor,rho_added)
      call lap(c_prim)
      if( snapshot ) then
-        call write_snapshot(snapshot_name(n_output),ix,jx,kx,t,lo,dx,U,V)
-        if( root ) then
-           write(line,'(a,i6,a,f12.5)') ' output ', n_output, '  t =', t
-           call say(line)
-        endif
+        write(line,'(a,i6,a,f12.5)') ' output ', n_output, '  t =', t
+        call write_snapshot(snapshot_name(n_output),line,ix,jx,kx,t,lo,dx,U,V)
         n_output = n_output+1;  t_output = -dt0/3.d0 + n_output*dtout
         call lap(c_file)
      endif
@@ -94,6 +91,8 @@ program umbra
 
      call new_dt()
      call lap(c_wait)
+     if( writing .and. .not. busy ) call end_snapshot()
+     call lap(c_file)
      call damp_psi()
 
      ! two stages: U1 from U, then U from both
@@ -123,6 +122,8 @@ program umbra
      call fill_ghosts(U,ix,jx,kx,edges=snapshot)
      call lap(c_ghost)
   enddo
+  call end_snapshot()
+  call lap(c_file)
 
   if( root ) then
      write(line,'(a,i9,a,f10.2,a,es10.3)') ' done: steps ', step-1, '  wall [s]', mpi_wtime()-wall0, &
@@ -199,9 +200,11 @@ contains
 
   subroutine new_dt()
     real(8), parameter :: dtmin = 1.d-7
-    ch = fastest(U,V,solid,ix,jx,kx)
+    real(8) :: s(2)
+    s = (/ fastest(U,V,solid,ix,jx,kx), dble(file_busy()) /)
     call lap(c_prim)
-    call mpi_allreduce(mpi_in_place,ch,1,mpi_real8,mpi_max,mpi_comm_world)
+    call mpi_allreduce(mpi_in_place,s,2,mpi_real8,mpi_max,mpi_comm_world)
+    ch = s(1);  busy = s(2) > 0.d0
     dt = cfl*dx/ch
     if( problem == 'decay' ) then   ! no waves in a box of solid cells
        dt = cfl*dx;  ch = 1.d0

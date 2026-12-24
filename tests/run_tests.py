@@ -55,7 +55,7 @@ def run(name, groups, ranks=1, exe=None, keep=False):
     d = ARGS.work / name
     (d / "data").mkdir(parents=True, exist_ok=True)
     if not keep:
-        for f in (d / "data").glob("field-*.dat"):
+        for f in (d / "data").glob("field-*"):
             f.unlink()
     (d / "input.nml").write_text(nml(groups))
     with RESERVE:
@@ -71,6 +71,8 @@ def run(name, groups, ranks=1, exe=None, keep=False):
     text = (d / "run.log").read_text()
     if code or "done:" not in text:
         raise RuntimeError(f"{name}: exit {code}: " + " | ".join(text.strip().splitlines()[-3:]))
+    if list((d / "data").glob("*.part")):
+        raise RuntimeError(f"{name}: a snapshot was not finished")
     return lambda i: Snapshot(d / f"data/field-{i:05d}.dat")
 
 

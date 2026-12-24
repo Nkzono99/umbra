@@ -24,7 +24,7 @@ FFLAGS ?= $(OPT)
 endif
 
 SRC = text param parallel config u2v set_dt limiter flux_solver body sweep boxes boundary diffusion problems output umbra
-OBJ = $(SRC:%=$(B)/%.o) $(B)/text_c.o
+OBJ = $(SRC:%=$(B)/%.o) $(B)/text_c.o $(B)/file_c.o
 
 $(B)/umbra: $(OBJ)
 	$(FC) $(FFLAGS) -o $@ $(OBJ) -lpthread
@@ -32,7 +32,7 @@ $(B)/umbra: $(OBJ)
 $(B)/%.o: src/%.f90 | $(B)
 	$(FC) $(FFLAGS) $(MODF)$(B) -c $< -o $@
 
-$(B)/text_c.o: src/text.c | $(B)
+$(B)/%_c.o: src/%.c | $(B)
 	$(CC) -O2 -Wall -c $< -o $@
 
 $(B):
