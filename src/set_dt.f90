@@ -1,83 +1,33 @@
-! Modified for UMBRA (2026-12-23): wrapped in a module, gamma read at run time. Origin: OpenMHD 3D_basic/set_dt.f90, 5ac10be.
+!-----------------------------------------------------------------------
+!  Fastest signal speed, max over directions of |v_d| + fast speed along d.
+!  Follows OpenMHD (S. Zenitani, 3D_basic/set_dt.f90, 5ac10be).
+!-----------------------------------------------------------------------
 module set_dt_mod
+  use umbra_param
   implicit none
 contains
 
-subroutine set_dt(U,V,solid,vmax,dt,dx,cfl,ix,jx,kx)
-!-----------------------------------------------------------------------
-!     CFL condition
-!-----------------------------------------------------------------------
-  use umbra_param
-  implicit none
-  real(8), parameter :: dtmin = 1.0d-7
-!-----------------------------------------------------------------------
-  integer, intent(in) :: ix, jx, kx
-  real(8), intent(in) :: U(ix,jx,kx,var1)
-  real(8), intent(in) :: V(ix,jx,kx,var2)
-  logical, intent(in) :: solid(ix,jx,kx)  ! cells of the body carry no plasma waves
-  real(8), intent(in) :: dx, cfl
-  real(8), intent(out) :: vmax, dt
-!-----------------------------------------------------------------------
-  integer :: i, j, k, is, ie, js, je, ks, ke
-  integer :: imax, jmax, kmax, mymax(3)
-  real(8) :: vtmp(ix,jx,kx)
-  real(8) :: B2, f1, f2, vfx, vfy, vfz
-
-
-  is = min(2,ix); ie = max(1,ix-1)
-  js = min(2,jx); je = max(1,jx-1)
-  ks = min(2,kx); ke = max(1,kx-1)
-  vmax = 1.d-30
-! vtmp = 0.d0
-
-!$omp parallel do private(i,j,k,B2,f1,f2,vfx,vfy,vfz) reduction(max:vmax)
-  do k=ks,ke
-  do j=js,je
-  do i=is,ie
-
-     if( solid(i,j,k) ) then
-        vtmp(i,j,k) = 0.d0
-        cycle
-     endif
-     B2 = dot_product( U(i,j,k,bx:bz), U(i,j,k,bx:bz) )
-     f1 = gamma * V(i,j,k,pr)
-
-!    fast mode in the X direction
-     f2 = 4 * f1 * U(i,j,k,bx)**2
-!     vfx = sqrt( ( (f1+B2) + sqrt( (f1+B2)**2 - f2 )) / ( 2*U(i,j,k,ro) ))
-     vfx = sqrt( ( (f1+B2) + sqrt(max( (f1+B2)**2-f2, 0.d0 ))) / ( 2*U(i,j,k,ro) ))
-
-!    fast mode in the Y direction
-     f2 = 4 * f1 * U(i,j,k,by)**2
-     vfy = sqrt( ( (f1+B2) + sqrt(max( (f1+B2)**2-f2, 0.d0 ))) / ( 2*U(i,j,k,ro) ))
-
-!    fast mode in the Z direction
-     f2 = 4 * f1 * U(i,j,k,bz)**2
-     vfz = sqrt( ( (f1+B2) + sqrt(max( (f1+B2)**2-f2, 0.d0 ))) / ( 2*U(i,j,k,ro) ))
-
-!    max speed of MHD waves
-     vtmp(i,j,k) = max( abs(V(i,j,k,vx))+vfx, abs(V(i,j,k,vy))+vfy, abs(V(i,j,k,vz))+vfz )
-     vmax = max( vtmp(i,j,k), vmax )
-
-  enddo
-  enddo
-  enddo
-!$omp end parallel do
-
-! dt
-  dt = cfl * dx / vmax
-
-! error check
-  if( dt < dtmin ) then
-     mymax = maxloc(vtmp)
-     imax = mymax(1); jmax = mymax(2); kmax = mymax(3)
-     write(6,*) ' dt is too small : ', dt, ' < ', dtmin
-     write(6,*) '     velocity is : ', vmax
-     write(6,*) imax, jmax, kmax, U(imax,jmax,kmax,ro), V(imax,jmax,kmax,pr)
-     stop
-  endif
-
-  return
-end subroutine set_dt
+  real(8) function fastest(U,V,solid,ix,jx,kx) result(vmax)
+    integer, intent(in) :: ix, jx, kx
+    real(8), intent(in) :: U(ix,jx,kx,var1), V(ix,jx,kx,var2)
+    logical, intent(in) :: solid(ix,jx,kx)  ! cells of the body carry no plasma waves
+    integer :: i, j, k
+    real(8) :: gp, s, h, c1, c2, c3, w
+    vmax = 1.d-30
+    do k=ng+1,kx-ng; do j=ng+1,jx-ng
+!$omp simd private(gp,s,h,c1,c2,c3,w) reduction(max:vmax)
+       do i=ng+1,ix-ng
+          gp = gamma*V(i,j,k,pr)
+          s  = gp + U(i,j,k,bx)*U(i,j,k,bx) + U(i,j,k,by)*U(i,j,k,by) + U(i,j,k,bz)*U(i,j,k,bz)
+          h  = 0.5d0/U(i,j,k,ro)
+          c1 = sqrt( h*( s + sqrt( max( s*s - 4*gp*U(i,j,k,bx)*U(i,j,k,bx), 0.d0 ) ) ) )
+          c2 = sqrt( h*( s + sqrt( max( s*s - 4*gp*U(i,j,k,by)*U(i,j,k,by), 0.d0 ) ) ) )
+          c3 = sqrt( h*( s + sqrt( max( s*s - 4*gp*U(i,j,k,bz)*U(i,j,k,bz), 0.d0 ) ) ) )
+          w  = max( abs(V(i,j,k,vx))+c1, abs(V(i,j,k,vy))+c2, abs(V(i,j,k,vz))+c3 )
+          if( solid(i,j,k) ) w = 0.d0
+          vmax = max( vmax, w )
+       enddo
+    enddo; enddo
+  end function fastest
 
 end module set_dt_mod

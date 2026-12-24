@@ -1,820 +1,259 @@
-! Modified for UMBRA (2026-12-23): wrapped in a module, gamma read at run time. Origin: OpenMHD 3D_basic/flux_solver.f90, 5ac10be.
+!-----------------------------------------------------------------------
+!  Numerical fluxes for one row of faces.
+!    0 LLF, 1 HLL
+!    2 HLLC-G  K. F. Gurski, SIAM J. Sci. Comput., 25, 2165 (2004)
+!    3 HLLD    T. Miyoshi, K. Kusano, J. Comput. Phys., 208, 315 (2005)
+!    4 LHLLD   T. Minoshima, T. Miyoshi, J. Comput. Phys., 446, 110639 (2021)
+!  The solvers, B_n of the HLL state in the intermediate states and the switch
+!  from HLLD to HLLC-G near its singular limit are those of OpenMHD
+!  (S. Zenitani, 3D_basic/flux_solver.f90, 5ac10be). There the fluxes left
+!  and right of the contact are separate branches; here the side is chosen
+!  first and one expression serves both, so that a row runs in SIMD.
+!-----------------------------------------------------------------------
 module flux_solver_mod
-  implicit none
-contains
-
-subroutine flux_solver(F,VL,VR,ch,ix,jx,kx,dir,type)
-!-----------------------------------------------------------------------
-!     HLLC-G flux solver
-!       Ref: K. F. Gurski, SIAM J. Sci. Comput., 25, 2165 (2004)
-!     HLLD flux solver
-!       Ref: T. Miyoshi, K. Kusano, J. Comput. Phys., 208, 315 (2005)
-!-----------------------------------------------------------------------
-!     2010/05/11  S. Zenitani  HLLC-G solver
-!     2010/05/12  S. Zenitani  HLLD solver
-!     2016/09/06  S. Zenitani  X/Y/Z directions
-!     2023/12/25  S. Zenitani  3-D version
-!-----------------------------------------------------------------------
   use umbra_param
   implicit none
-!-----------------------------------------------------------------------
-! size of arrays [input]
-  integer, intent(in)  :: ix, jx, kx
-! numerical flux (F) [output]
-  real(8), intent(out) :: F(ix,jx,kx,var1)
-! left/right states (VL,VR) [input]
-  real(8), intent(in)  :: VL(ix,jx,kx,var1), VR(ix,jx,kx,var1)
-! div cleaning wave speed
-  real(8), intent(in) :: ch
-  real(8) :: ch2
-! direction [input]: 1 (X), 2 (Y), 3 (Z)
-  integer, intent(in)  :: dir
-! numerical flux [input]:
-! 0 (LLF Rusanov), 1 (HLL), 2 (HLLC), 3 (HLLD), 4 (LHLLD experimental)
-  integer, intent(in)  :: type
-!-----------------------------------------------------------------------
-! left/right conserved variables (UL & UR; local)
-  real(8) :: UL(var2), UR(var2)
-! left/right numerical flux (FL & FR; local)
-  real(8) :: FL(var1), FR(var1)
-  integer :: i, j, k, is=0, ie=0, js=0, je=0, ks=0, ke=0
-! directions
-  integer :: vn, vt1, vt2, mn, mt1, mt2, bn, bt1, bt2
-! constants
-  real(8) :: r1, r2  ! v2u, v2f
-
-! HLL solver
-  real(8) :: f1, f2, B2, v2, vBL, vBR
-  real(8) :: aL, aR
-
-! HLLC solver
-  real(8) :: aM, at1, at2
-  real(8) :: ptL, ptR, pt, roL, roR, enL, enR
-  real(8) :: U_hll(var1)
-
-! HLLD solver
-  real(8) :: aL1, aR1, aVL, aVR
-  real(8) :: UL1(var1), UR1(var1), U2(var1)
-  real(8) :: vt1L, vt1R, vt2L, vt2R, roLs, roRs
-  real(8), parameter :: hllg_factor = 1.001d0   ! threshold to switch HLLC-G and HLLD
-!-----------------------------------------------------------------------
-
-  r1 =  1.d0 / ( gamma - 1.d0 )
-  r2 = gamma / ( gamma - 1.d0 )
-
-  F = 0.d0
-  FL = 0.d0; FR = 0.d0
-  ch2 = ch**2
-
-! directions
-  vn  = vx + mod(dir-1,3)
-  vt1 = vx + mod(dir  ,3)
-  vt2 = vx + mod(dir+1,3)
-  bn  = bx + mod(dir-1,3)
-  bt1 = bx + mod(dir  ,3)
-  bt2 = bx + mod(dir+1,3)
-  mn  = mx + mod(dir-1,3)
-  mt1 = mx + mod(dir  ,3)
-  mt2 = mx + mod(dir+1,3)
-
-! boundaries
-  select case(dir)
-  case(1)
-     is = 1; ie = ix-1
-     js = min(2,jx); je = max(1,jx-1)
-     ks = min(2,kx); ke = max(1,kx-1)
-  case(2)
-     is = min(2,ix); ie = max(1,ix-1)
-     js = 1; je = jx-1
-     ks = min(2,kx); ke = max(1,kx-1)
-  case(3)
-     is = min(2,ix); ie = max(1,ix-1)
-     js = min(2,jx); je = max(1,jx-1)
-     ks = 1; ke = kx-1
-  end select
-
-! main switch
-  select case(type)
-  !-----------------------------------------------------------------------
-  !  Local Lax Friedrich (Rusanov)
-  !  No OpenMP optimization - just for education
-  !-----------------------------------------------------------------------
-  case(0)
-
-     do k=ks,ke
-     do j=js,je
-     do i=is,ie
-
-!    VL --> UL
-     v2 = dot_product( VL(i,j,k,vx:vz), VL(i,j,k,vx:vz) )
-     B2 = dot_product( VL(i,j,k,bx:bz), VL(i,j,k,bx:bz) )
-     vBL= dot_product( VL(i,j,k,vx:vz), VL(i,j,k,bx:bz) )
-     UL(mx:mz) = VL(i,j,k,ro) * VL(i,j,k,vx:vz)
-     UL(en)    = 0.5d0 * ( VL(i,j,k,ro)*v2 + B2 ) + r1*VL(i,j,k,pr)
-!    VL --> FL
-     FL(ro)  = VL(i,j,k,ro) * VL(i,j,k,vn)
-     FL(mn)  = VL(i,j,k,ro)*VL(i,j,k,vn)*VL(i,j,k,vn)  - VL(i,j,k,bn)*VL(i,j,k,bn) + VL(i,j,k,pr) + 0.5d0*B2
-     FL(mt1) = VL(i,j,k,ro)*VL(i,j,k,vn)*VL(i,j,k,vt1) - VL(i,j,k,bn)*VL(i,j,k,bt1)
-     FL(mt2) = VL(i,j,k,ro)*VL(i,j,k,vn)*VL(i,j,k,vt2) - VL(i,j,k,bn)*VL(i,j,k,bt2)
-     FL(en)  = ( 0.5d0*VL(i,j,k,ro)*v2 + r2*VL(i,j,k,pr) + B2 ) * VL(i,j,k,vn) - vBL * VL(i,j,k,bn)
-!    FL(bn)  = 0.d0
-     FL(bt1) = VL(i,j,k,vn)*VL(i,j,k,bt1)-VL(i,j,k,bn)*VL(i,j,k,vt1)
-     FL(bt2) = VL(i,j,k,vn)*VL(i,j,k,bt2)-VL(i,j,k,bn)*VL(i,j,k,vt2)
-!    FL(ps)  = 0.d0
-
-!    VL --> fast mode
-     f1 = gamma * VL(i,j,k,pr) ! f1: gamma p
-     f2 = 4 * VL(i,j,k,bn)**2  ! f2: 4 B_n^2
-     aL = sqrt( ( (f1+B2) + sqrt( (f1+B2)**2 - f1*f2 )) / ( 2*VL(i,j,k,ro) ))
-
-!    VR --> UR
-     v2 = dot_product( VR(i,j,k,vx:vz), VR(i,j,k,vx:vz) )
-     B2 = dot_product( VR(i,j,k,bx:bz), VR(i,j,k,bx:bz) )
-     vBR= dot_product( VR(i,j,k,vx:vz), VR(i,j,k,bx:bz) )
-     UR(mx:mz) = VR(i,j,k,ro) * VR(i,j,k,vx:vz)
-     UR(en)    = 0.5d0 * ( VR(i,j,k,ro)*v2 + B2 ) + r1*VR(i,j,k,pr)
-!    VR --> FR
-     FR(ro)  = VR(i,j,k,ro) * VR(i,j,k,vn)
-     FR(mn)  = VR(i,j,k,ro)*VR(i,j,k,vn)*VR(i,j,k,vn)  - VR(i,j,k,bn)*VR(i,j,k,bn) + VR(i,j,k,pr) + 0.5d0*B2
-     FR(mt1) = VR(i,j,k,ro)*VR(i,j,k,vn)*VR(i,j,k,vt1) - VR(i,j,k,bn)*VR(i,j,k,bt1)
-     FR(mt2) = VR(i,j,k,ro)*VR(i,j,k,vn)*VR(i,j,k,vt2) - VR(i,j,k,bn)*VR(i,j,k,bt2)
-     FR(en)  = ( 0.5d0*VR(i,j,k,ro)*v2 + r2*VR(i,j,k,pr) + B2 ) * VR(i,j,k,vn) - vBR * VR(i,j,k,bn)
-!    FR(bn)  = 0.d0
-     FR(bt1) = VR(i,j,k,vn)*VR(i,j,k,bt1)-VR(i,j,k,bn)*VR(i,j,k,vt1)
-     FR(bt2) = VR(i,j,k,vn)*VR(i,j,k,bt2)-VR(i,j,k,bn)*VR(i,j,k,vt2)
-!    FR(ps)  = 0.d0
-
-!    VR --> fast mode
-     f1 = gamma * VR(i,j,k,pr) ! f1: gamma p
-     f2 = 4 * VR(i,j,k,bn)**2  ! f2: 4 B_n^2
-     aR = sqrt( ( (f1+B2) + sqrt( (f1+B2)**2 - f1*f2 )) / ( 2*VR(i,j,k,ro) ))
-
-     f1 = max( abs(VL(i,j,k,vn))+aL, abs(VR(i,j,k,vn))+aR )
-     F(i,j,k,mx:en) = 0.5d0 * ( FL(mx:en)+FR(mx:en) - f1*( UR(mx:en)-UL(mx:en) ) )
-     F(i,j,k,ro)    = 0.5d0 * ( FL(ro)   +FR(ro)    - f1*( VR(i,j,k,ro) -VL(i,j,k,ro)  ) )
-     F(i,j,k,bt1)   = 0.5d0 * ( FL(bt1)  +FR(bt1)   - f1*( VR(i,j,k,bt1)-VL(i,j,k,bt1) ) )
-     F(i,j,k,bt2)   = 0.5d0 * ( FL(bt2)  +FR(bt2)   - f1*( VR(i,j,k,bt2)-VL(i,j,k,bt2) ) )
-
-     F(i,j,k,bn) = 0.5d0*(     ( VL(i,j,k,ps)+VR(i,j,k,ps) ) - ch*( VR(i,j,k,bn)-VL(i,j,k,bn) ) )
-     F(i,j,k,ps) = 0.5d0*( ch2*( VL(i,j,k,bn)+VR(i,j,k,bn) ) - ch*( VR(i,j,k,ps)-VL(i,j,k,ps) ) )
-
-     enddo
-     enddo
-     enddo
-
-  !-----------------------------------------------------------------------
-  !  HLL solver
-  !-----------------------------------------------------------------------
-  case(1)
-!$omp parallel do private(i,j,k,v2,B2,vBL,vBR,UL,UR,FL,FR,f1,f2,aL,aR)
-     do k=ks,ke
-     do j=js,je
-     do i=is,ie
-
-!    VL --> UL
-     v2 = dot_product( VL(i,j,k,vx:vz), VL(i,j,k,vx:vz) )
-     B2 = dot_product( VL(i,j,k,bx:bz), VL(i,j,k,bx:bz) )
-     vBL= dot_product( VL(i,j,k,vx:vz), VL(i,j,k,bx:bz) )
-     UL(mx:mz) = VL(i,j,k,ro) * VL(i,j,k,vx:vz)
-     UL(en)    = 0.5d0 * ( VL(i,j,k,ro)*v2 + B2 ) + r1*VL(i,j,k,pr)
-!    VL --> FL
-     FL(ro)  = VL(i,j,k,ro) * VL(i,j,k,vn)
-     FL(mn)  = VL(i,j,k,ro)*VL(i,j,k,vn)*VL(i,j,k,vn)  - VL(i,j,k,bn)*VL(i,j,k,bn) + VL(i,j,k,pr) + 0.5d0*B2
-     FL(mt1) = VL(i,j,k,ro)*VL(i,j,k,vn)*VL(i,j,k,vt1) - VL(i,j,k,bn)*VL(i,j,k,bt1)
-     FL(mt2) = VL(i,j,k,ro)*VL(i,j,k,vn)*VL(i,j,k,vt2) - VL(i,j,k,bn)*VL(i,j,k,bt2)
-     FL(en)  = ( 0.5d0*VL(i,j,k,ro)*v2 + r2*VL(i,j,k,pr) + B2 ) * VL(i,j,k,vn) - vBL * VL(i,j,k,bn)
-     FL(bt1) = VL(i,j,k,vn)*VL(i,j,k,bt1)-VL(i,j,k,bn)*VL(i,j,k,vt1)
-     FL(bt2) = VL(i,j,k,vn)*VL(i,j,k,bt2)-VL(i,j,k,bn)*VL(i,j,k,vt2)
-
-!    VL --> fast mode^2
-     f1 = gamma * VL(i,j,k,pr) ! f1: gamma p
-     f2 = 4 * VL(i,j,k,bn)**2  ! f2: 4 B_n^2
-!    vfL= sqrt( ( (f1+B2) + sqrt( (f1+B2)**2 - f1*f2 )) / ( 2*VL(i,j,k,ro) ))
-     aL = ( (f1+B2) + sqrt(max( (f1+B2)**2 - f1*f2, 0.d0 ))) / ( 2*VL(i,j,k,ro) )
-
-!    VR --> UR
-     v2 = dot_product( VR(i,j,k,vx:vz), VR(i,j,k,vx:vz) )
-     B2 = dot_product( VR(i,j,k,bx:bz), VR(i,j,k,bx:bz) )
-     vBR= dot_product( VR(i,j,k,vx:vz), VR(i,j,k,bx:bz) )
-     UR(mx:mz) = VR(i,j,k,ro) * VR(i,j,k,vx:vz)
-     UR(en)    = 0.5d0 * ( VR(i,j,k,ro)*v2 + B2 ) + r1*VR(i,j,k,pr)
-!    VR --> FR
-     FR(ro)  = VR(i,j,k,ro) * VR(i,j,k,vn)
-     FR(mn)  = VR(i,j,k,ro)*VR(i,j,k,vn)*VR(i,j,k,vn)  - VR(i,j,k,bn)*VR(i,j,k,bn) + VR(i,j,k,pr) + 0.5d0*B2
-     FR(mt1) = VR(i,j,k,ro)*VR(i,j,k,vn)*VR(i,j,k,vt1) - VR(i,j,k,bn)*VR(i,j,k,bt1)
-     FR(mt2) = VR(i,j,k,ro)*VR(i,j,k,vn)*VR(i,j,k,vt2) - VR(i,j,k,bn)*VR(i,j,k,bt2)
-     FR(en)  = ( 0.5d0*VR(i,j,k,ro)*v2 + r2*VR(i,j,k,pr) + B2 ) * VR(i,j,k,vn) - vBR * VR(i,j,k,bn)
-     FR(bt1) = VR(i,j,k,vn)*VR(i,j,k,bt1)-VR(i,j,k,bn)*VR(i,j,k,vt1)
-     FR(bt2) = VR(i,j,k,vn)*VR(i,j,k,bt2)-VR(i,j,k,bn)*VR(i,j,k,vt2)
-
-!    VR --> fast mode^2
-     f1 = gamma * VR(i,j,k,pr) ! f1: gamma p
-     f2 = 4 * VR(i,j,k,bn)**2  ! f2: 4 B_n^2
-!    vfR= sqrt( ( (f1+B2) + sqrt( (f1+B2)**2 - f1*f2 )) / ( 2*VR(i,j,k,ro) ))
-     aR = ( (f1+B2) + sqrt(max( (f1+B2)**2 - f1*f2, 0.d0 ))) / ( 2*VR(i,j,k,ro) )
-
-!    Riemann fan speed (MK05 eq. 67)
-!     aL = min( VL(i,j,k,vn) - vfL, VR(i,j,k,vn) - vfR )
-!     aR = max( VL(i,j,k,vn) + vfL, VR(i,j,k,vn) + vfR )
-!     aL = min( VL(i,j,k,vn), VR(i,j,k,vn) ) - max( vfL, vfR )
-!     aR = max( VL(i,j,k,vn), VR(i,j,k,vn) ) + max( vfL, vfR )
-     f1 = sqrt( max( aL, aR ) )  ! faster fast-wave (This aL [aR] stores vfL^2 [vfR^2])
-     aL = min( min(VL(i,j,k,vn),VR(i,j,k,vn))-f1, 0.d0 ) ! *** if (aL > 0), then F = F(L) ***
-     aR = max( max(VL(i,j,k,vn),VR(i,j,k,vn))+f1, 0.d0 ) ! *** if (aR < 0), then F = F(R) ***
-
-     f1 = 1.d0 / ( aR - aL )
-     f2 = aL * aR
-     F(i,j,k,mx:en) = f1*( aR*FL(mx:en) - aL*FR(mx:en) + f2 *(UR(mx:en)-UL(mx:en)) )
-     F(i,j,k,ro)    = f1*( aR*FL(ro)  - aL*FR(ro)  + f2*(VR(i,j,k,ro) -VL(i,j,k,ro) ) )
-     F(i,j,k,bt1)   = f1*( aR*FL(bt1) - aL*FR(bt1) + f2*(VR(i,j,k,bt1)-VL(i,j,k,bt1)) )
-     F(i,j,k,bt2)   = f1*( aR*FL(bt2) - aL*FR(bt2) + f2*(VR(i,j,k,bt2)-VL(i,j,k,bt2)) )
-
-     F(i,j,k,bn) = 0.5d0*(     ( VL(i,j,k,ps)+VR(i,j,k,ps) ) - ch*( VR(i,j,k,bn)-VL(i,j,k,bn) ) )
-     F(i,j,k,ps) = 0.5d0*( ch2*( VL(i,j,k,bn)+VR(i,j,k,bn) ) - ch*( VR(i,j,k,ps)-VL(i,j,k,ps) ) )
-
-     enddo
-     enddo
-     enddo
-!$omp end parallel do
-
-  !-----------------------------------------------------------------------
-  !  HLLC solver
-  !-----------------------------------------------------------------------
-  case(2)
-!$omp parallel do private(i,j,k,v2,B2,vBL,vBR,UL,UR,FL,FR,f1,f2) &
-!$omp private(aL,aR,aM,at1,at2,ptL,ptR,pt,roL,roR,enL,enR,U_hll)
-     do k=ks,ke
-     do j=js,je
-     do i=is,ie
-
-!    VL --> UL
-     v2 = dot_product( VL(i,j,k,vx:vz), VL(i,j,k,vx:vz) )
-     B2 = dot_product( VL(i,j,k,bx:bz), VL(i,j,k,bx:bz) )
-     vBL= dot_product( VL(i,j,k,vx:vz), VL(i,j,k,bx:bz) )
-     UL(mx:mz) = VL(i,j,k,ro) * VL(i,j,k,vx:vz)
-     UL(en)    = 0.5d0 * ( VL(i,j,k,ro)*v2 + B2 ) + r1*VL(i,j,k,pr)
-!    VL --> FL
-     FL(ro)  = VL(i,j,k,ro) * VL(i,j,k,vn)
-     FL(mn)  = VL(i,j,k,ro)*VL(i,j,k,vn)*VL(i,j,k,vn)  - VL(i,j,k,bn)*VL(i,j,k,bn) + VL(i,j,k,pr) + 0.5d0*B2
-     FL(mt1) = VL(i,j,k,ro)*VL(i,j,k,vn)*VL(i,j,k,vt1) - VL(i,j,k,bn)*VL(i,j,k,bt1)
-     FL(mt2) = VL(i,j,k,ro)*VL(i,j,k,vn)*VL(i,j,k,vt2) - VL(i,j,k,bn)*VL(i,j,k,bt2)
-     FL(en)  = ( 0.5d0*VL(i,j,k,ro)*v2 + r2*VL(i,j,k,pr) + B2 ) * VL(i,j,k,vn) - vBL * VL(i,j,k,bn)
-     FL(bt1) = VL(i,j,k,vn)*VL(i,j,k,bt1)-VL(i,j,k,bn)*VL(i,j,k,vt1)
-     FL(bt2) = VL(i,j,k,vn)*VL(i,j,k,bt2)-VL(i,j,k,bn)*VL(i,j,k,vt2)
-
-!    VL --> fast mode^2, total pressure
-     f1 = gamma * VL(i,j,k,pr) ! f1: gamma p
-     f2 = 4 * VL(i,j,k,bn)**2  ! f2: 4 B_n^2
-!    vfL = sqrt( ( (f1+B2) + sqrt( (f1+B2)**2 - f1*f2 )) / ( 2*VL(i,j,k,ro) ))
-     aL  = ( (f1+B2) + sqrt(max( (f1+B2)**2 - f1*f2, 0.d0 ))) / ( 2*VL(i,j,k,ro) )
-     ptL = VL(i,j,k,pr) + 0.5d0*B2
-
-!    VR --> UR
-     v2 = dot_product( VR(i,j,k,vx:vz), VR(i,j,k,vx:vz) )
-     B2 = dot_product( VR(i,j,k,bx:bz), VR(i,j,k,bx:bz) )
-     vBR= dot_product( VR(i,j,k,vx:vz), VR(i,j,k,bx:bz) )
-     UR(mx:mz) = VR(i,j,k,ro) * VR(i,j,k,vx:vz)
-     UR(en)    = 0.5d0 * ( VR(i,j,k,ro)*v2 + B2 ) + r1*VR(i,j,k,pr)
-!    VR --> FR
-     FR(ro)  = VR(i,j,k,ro) * VR(i,j,k,vn)
-     FR(mn)  = VR(i,j,k,ro)*VR(i,j,k,vn)*VR(i,j,k,vn)  - VR(i,j,k,bn)*VR(i,j,k,bn) + VR(i,j,k,pr) + 0.5d0*B2
-     FR(mt1) = VR(i,j,k,ro)*VR(i,j,k,vn)*VR(i,j,k,vt1) - VR(i,j,k,bn)*VR(i,j,k,bt1)
-     FR(mt2) = VR(i,j,k,ro)*VR(i,j,k,vn)*VR(i,j,k,vt2) - VR(i,j,k,bn)*VR(i,j,k,bt2)
-     FR(en)  = ( 0.5d0*VR(i,j,k,ro)*v2 + r2*VR(i,j,k,pr) + B2 ) * VR(i,j,k,vn) - vBR * VR(i,j,k,bn)
-     FR(bt1) = VR(i,j,k,vn)*VR(i,j,k,bt1)-VR(i,j,k,bn)*VR(i,j,k,vt1)
-     FR(bt2) = VR(i,j,k,vn)*VR(i,j,k,bt2)-VR(i,j,k,bn)*VR(i,j,k,vt2)
-
-!    VR --> fast mode^2, total pressure
-     f1 = gamma * VR(i,j,k,pr) ! f1: gamma p
-     f2 = 4 * VR(i,j,k,bn)**2  ! f2: 4 B_n^2
-!    vfR = sqrt( ( (f1+B2) + sqrt( (f1+B2)**2 - f1*f2 )) / ( 2*VR(i,j,k,ro) ))
-     aR  = ( (f1+B2) + sqrt(max( (f1+B2)**2 - f1*f2, 0.d0 ))) / ( 2*VR(i,j,k,ro) )
-     ptR = VR(i,j,k,pr) + 0.5d0*B2
-
-!    Riemann fan speed (MK05 eq. 67)
-!     aL = min( VL(i,j,k,vn) - vfL, VR(i,j,k,vn) - vfR )
-!     aR = max( VL(i,j,k,vn) + vfL, VR(i,j,k,vn) + vfR )
-!     aL = min( VL(i,j,k,vn), VR(i,j,k,vn) ) - max( vfL, vfR )
-!     aR = max( VL(i,j,k,vn), VR(i,j,k,vn) ) + max( vfL, vfR )
-     f1 = sqrt( max( aL, aR ) )  ! faster fast-wave (This aL [aR] stores vfL^2 [vfR^2])
-     aL = min( min(VL(i,j,k,vn),VR(i,j,k,vn))-f1, 0.d0 ) ! *** if (aL > 0), then F = F(L) ***
-     aR = max( max(VL(i,j,k,vn),VR(i,j,k,vn))+f1, 0.d0 ) ! *** if (aR < 0), then F = F(R) ***
-
-     ! HLL
-     f1 = 1.d0 / ( aR - aL )
-     f2 = aL * aR
-     U_hll(mx:mz) = f1*( aR*UR(mx:mz) - aL*UL(mx:mz) - FR(mx:mz) + FL(mx:mz) )
-     U_hll(ro:bz) = f1*( aR*VR(i,j,k,ro:bz) - aL*VL(i,j,k,ro:bz) - FR(ro:bz) + FL(ro:bz) )
-     F(i,j,k,bt1)   = f1*( aR*FL(bt1) - aL*FR(bt1) + f2*(VR(i,j,k,bt1)-VL(i,j,k,bt1)) )
-     F(i,j,k,bt2)   = f1*( aR*FL(bt2) - aL*FR(bt2) + f2*(VR(i,j,k,bt2)-VL(i,j,k,bt2)) )
-
-!    entropy wave
-     f2  = 1 / U_hll(ro)
-     aM  = U_hll(mn ) * f2 ! vx_HLL
-     at1 = U_hll(mt1) * f2 ! vy_HLL
-     at2 = U_hll(mt2) * f2 ! vz_HLL
-!    Total pressure (these two are identical)
-     pt = ptL + VL(i,j,k,ro) * ( aL - VL(i,j,k,vn) ) * ( aM - VL(i,j,k,vn) )
-!    pt = ptR + VR(i,j,k,ro) * ( aR - VR(i,j,k,vn) ) * ( aM - VR(i,j,k,vn) )
-
-!!    F = F(L*) or F(L)
-!     if ( aM >= 0 ) then
-
-     roL = VL(i,j,k,ro) * ( aL - VL(i,j,k,vn) ) / ( aL - aM )
-     enL = ( ( aL - VL(i,j,k,vn) )*UL(en) - ptL*VL(i,j,k,vn) + pt * aM + &
-          U_hll(bn)*( vBL - aM*U_hll(bn) - at1*U_hll(bt1) - at2*U_hll(bt2) ) ) / ( aL - aM )
-!     F(i,j,k,mn) = aL *( roL*aM - UL(mn) ) + FL(mn)
-!     F(i,j,k,mt1)= aL *( roL*at1- UL(mt1)) + FL(mt1)
-!     F(i,j,k,mt2)= aL *( roL*at2- UL(mt2)) + FL(mt2)
-!     F(i,j,k,en) = aL *( enL    - UL(en) ) + FL(en)
-!     F(i,j,k,ro) = aL *( roL    - VL(i,j,k,ro) ) + FL(ro)
-
-!!    F = F(R*) or F(R)
-!     else
-
-     roR = VR(i,j,k,ro) * ( aR - VR(i,j,k,vn) ) / ( aR - aM )
-     enR = ( ( aR - VR(i,j,k,vn) )*UR(en) - ptR*VR(i,j,k,vn) + pt * aM + &
-          U_hll(bn)*( vBR - aM*U_hll(bn) - at1*U_hll(bt1) - at2*U_hll(bt2) ) ) / ( aR - aM )
-!     F(i,j,k,mn) = aR *( roR*aM - UR(mn) ) + FR(mn)
-!     F(i,j,k,mt1)= aR *( roR*at1- UR(mt1)) + FR(mt1)
-!     F(i,j,k,mt2)= aR *( roR*at2- UR(mt2)) + FR(mt2)
-!     F(i,j,k,en) = aR *( enR    - UR(en) ) + FR(en)
-!     F(i,j,k,ro) = aR *( roR    - VR(i,j,k,ro) ) + FR(ro)
-
-!    Weight factor, 0 or 1.  This looks tricky.
-!    The code runs 1.0x times slower on Intel, but it runs 1.6 times faster on SPARC.
-     f1 = 0.5d0 + sign(0.5d0,aM)  !!  F = F(L*) or F(L)
-     f2 = 1.d0 - f1               !!  F = F(R*) or F(R)
-
-     F(i,j,k,mn)  = f1*( aL *( roL*aM - UL(mn) ) + FL(mn) ) &
-                  + f2*( aR *( roR*aM - UR(mn) ) + FR(mn) )
-     F(i,j,k,mt1) = f1*( aL *( roL*at1- UL(mt1)) + FL(mt1)) &
-                  + f2*( aR *( roR*at1- UR(mt1)) + FR(mt1))
-     F(i,j,k,mt2) = f1*( aL *( roL*at2- UL(mt2)) + FL(mt2)) &
-                  + f2*( aR *( roR*at2- UR(mt2)) + FR(mt2))
-     F(i,j,k,en)  = f1*( aL *( enL    - UL(en) ) + FL(en) ) &
-                  + f2*( aR *( enR    - UR(en) ) + FR(en) )
-     F(i,j,k,ro)  = f1*( aL *( roL    - VL(i,j,k,ro) ) + FL(ro) ) &
-                  + f2*( aR *( roR    - VR(i,j,k,ro) ) + FR(ro) )
-
-     F(i,j,k,bn) = 0.5d0*(     ( VL(i,j,k,ps)+VR(i,j,k,ps) ) - ch*( VR(i,j,k,bn)-VL(i,j,k,bn) ) )
-     F(i,j,k,ps) = 0.5d0*( ch2*( VL(i,j,k,bn)+VR(i,j,k,bn) ) - ch*( VR(i,j,k,ps)-VL(i,j,k,ps) ) )
-
-  enddo
-  enddo
-  enddo
-!$omp end parallel do
-
-  !-----------------------------------------------------------------------
-  !   HLLD solver
-  !-----------------------------------------------------------------------
-  case(3)
-!$omp parallel do private(i,j,k,v2,B2,vBL,vBR,UL,UR,FL,FR,f1,f2) &
-!$omp private(aL,aR,aM,at1,at2,ptL,ptR,pt,roL,roR,enL,enR,U_hll) &
-!$omp private(aL1,aR1,aVL,aVR,UL1,UR1,U2,vt1L,vt1R,vt2L,vt2R,roLs,roRs)
-  do k=ks,ke
-  do j=js,je
-  do i=is,ie
-
-!    VL --> UL
-     v2 = dot_product( VL(i,j,k,vx:vz), VL(i,j,k,vx:vz) )
-     B2 = dot_product( VL(i,j,k,bx:bz), VL(i,j,k,bx:bz) )
-     vBL= dot_product( VL(i,j,k,vx:vz), VL(i,j,k,bx:bz) )
-     UL(mx:mz) = VL(i,j,k,ro) * VL(i,j,k,vx:vz)
-     UL(en)    = 0.5d0 * ( VL(i,j,k,ro)*v2 + B2 ) + r1*VL(i,j,k,pr)
-!    VL --> FL
-     FL(ro)  = VL(i,j,k,ro) * VL(i,j,k,vn)
-     FL(mn)  = VL(i,j,k,ro)*VL(i,j,k,vn)*VL(i,j,k,vn)  - VL(i,j,k,bn)*VL(i,j,k,bn) + VL(i,j,k,pr) + 0.5d0*B2
-     FL(mt1) = VL(i,j,k,ro)*VL(i,j,k,vn)*VL(i,j,k,vt1) - VL(i,j,k,bn)*VL(i,j,k,bt1)
-     FL(mt2) = VL(i,j,k,ro)*VL(i,j,k,vn)*VL(i,j,k,vt2) - VL(i,j,k,bn)*VL(i,j,k,bt2)
-     FL(en)  = ( 0.5d0*VL(i,j,k,ro)*v2 + r2*VL(i,j,k,pr) + B2 ) * VL(i,j,k,vn) - vBL * VL(i,j,k,bn)
-     FL(bt1) = VL(i,j,k,vn)*VL(i,j,k,bt1)-VL(i,j,k,bn)*VL(i,j,k,vt1)
-     FL(bt2) = VL(i,j,k,vn)*VL(i,j,k,bt2)-VL(i,j,k,bn)*VL(i,j,k,vt2)
-
-!    VL --> fast mode^2, total pressure
-     f1 = gamma * VL(i,j,k,pr) ! f1: gamma p
-     f2 = 4 * VL(i,j,k,bn)**2  ! f2: 4 B_n^2
-!    vfL = sqrt( ( (f1+B2) + sqrt( (f1+B2)**2 - f1*f2 )) / ( 2*VL(i,j,k,ro) ))
-     aL  = ( (f1+B2) + sqrt(max( (f1+B2)**2 - f1*f2, 0.d0 ))) / ( 2*VL(i,j,k,ro) )
-     ptL = VL(i,j,k,pr) + 0.5d0*B2
-
-!    VR --> UR
-     v2 = dot_product( VR(i,j,k,vx:vz), VR(i,j,k,vx:vz) )
-     B2 = dot_product( VR(i,j,k,bx:bz), VR(i,j,k,bx:bz) )
-     vBR= dot_product( VR(i,j,k,vx:vz), VR(i,j,k,bx:bz) )
-     UR(mx:mz) = VR(i,j,k,ro) * VR(i,j,k,vx:vz)
-     UR(en)    = 0.5d0 * ( VR(i,j,k,ro)*v2 + B2 ) + r1*VR(i,j,k,pr)
-!    VR --> FR
-     FR(ro)  = VR(i,j,k,ro) * VR(i,j,k,vn)
-     FR(mn)  = VR(i,j,k,ro)*VR(i,j,k,vn)*VR(i,j,k,vn)  - VR(i,j,k,bn)*VR(i,j,k,bn) + VR(i,j,k,pr) + 0.5d0*B2
-     FR(mt1) = VR(i,j,k,ro)*VR(i,j,k,vn)*VR(i,j,k,vt1) - VR(i,j,k,bn)*VR(i,j,k,bt1)
-     FR(mt2) = VR(i,j,k,ro)*VR(i,j,k,vn)*VR(i,j,k,vt2) - VR(i,j,k,bn)*VR(i,j,k,bt2)
-     FR(en)  = ( 0.5d0*VR(i,j,k,ro)*v2 + r2*VR(i,j,k,pr) + B2 ) * VR(i,j,k,vn) - vBR * VR(i,j,k,bn)
-     FR(bt1) = VR(i,j,k,vn)*VR(i,j,k,bt1)-VR(i,j,k,bn)*VR(i,j,k,vt1)
-     FR(bt2) = VR(i,j,k,vn)*VR(i,j,k,bt2)-VR(i,j,k,bn)*VR(i,j,k,vt2)
-
-!    VR --> fast mode^2, total pressure
-     f1 = gamma * VR(i,j,k,pr) ! f1: gamma p
-     f2 = 4 * VR(i,j,k,bn)**2  ! f2: 4 B_n^2
-!    vfR = sqrt( ( (f1+B2) + sqrt( (f1+B2)**2 - f1*f2 )) / ( 2*VR(i,j,k,ro) ))
-     aR  = ( (f1+B2) + sqrt(max( (f1+B2)**2 - f1*f2, 0.d0 ))) / ( 2*VR(i,j,k,ro) )
-     ptR = VR(i,j,k,pr) + 0.5d0*B2
-
-!    Riemann fan speed (MK05 eq. 67)
-!     aL = min( VL(i,j,k,vn) - vfL, VR(i,j,k,vn) - vfR )
-!     aR = max( VL(i,j,k,vn) + vfL, VR(i,j,k,vn) + vfR )
-!     aL = min( VL(i,j,k,vn), VR(i,j,k,vn) ) - max( vfL, vfR )
-!     aR = max( VL(i,j,k,vn), VR(i,j,k,vn) ) + max( vfL, vfR )
-     f1 = sqrt( max( aL, aR ) )  ! faster fast-wave (This aL [aR] stores vfL^2 [vfR^2])
-     aL = min( VL(i,j,k,vn), VR(i,j,k,vn) ) - f1
-     aR = max( VL(i,j,k,vn), VR(i,j,k,vn) ) + f1
-
-!    F = F(L)
-     if ( aL >= 0 ) then
-        F(i,j,k,:) = FL(:)
-!    F = F(R)
-     elseif ( aR <= 0 ) then
-        F(i,j,k,:) = FR(:)
-
-!    HLLC/HLLD flux
-     else
-
-!       HLL state
-        f1 = 1.d0 / ( aR - aL )
-        U_hll(mx:mz) = f1*( aR*UR(mx:mz) - aL*UL(mx:mz) - FR(mx:mz) + FL(mx:mz) )
-        U_hll(ro:bz) = f1*( aR*VR(i,j,k,ro:bz) - aL*VL(i,j,k,ro:bz) - FR(ro:bz) + FL(ro:bz) )
-
-!       entropy wave
-        aM = U_hll(mn) / U_hll(ro)
-
-!       Total pressure
-        pt  = ptL + VL(i,j,k,ro) * ( aL - VL(i,j,k,vn) ) * ( aM - VL(i,j,k,vn) )
-        roL = VL(i,j,k,ro) * ( aL - VL(i,j,k,vn) ) / ( aL - aM ) ! ro(L*)
-        roR = VR(i,j,k,ro) * ( aR - VR(i,j,k,vn) ) / ( aR - aM ) ! ro(R*)
-
-!       For logical consistency, we employ Bn_hll as B_x in the intermediate states
-        aVL = abs( U_hll(bn) )/sqrt( roL )  ! Alfven wave (L)
-        aVR = abs( U_hll(bn) )/sqrt( roR )  ! Alfven wave (R)
-
-! ========== revert to HLLC-G ==========
-!       When SR*(SL*) --> SR(SL), we switch to a HLLC solver.
-!       In these limits, the HLLD denominator  rho_L (SL-uL)(SL-SM) - B_x^2,
-!       which can be written as  rho_L* (SL+SL*-2SM) (SL-SL*), becomes zero.
-!       Since the two HLLC states L* and R* are relevant to L** and R** in HLLD,
-!       we should employ HLLC-G method for logical consistency:
-!       i.e.:  vy_L* = vy_R* (HLLC-G)  <==>  vy_L** = vy_R** (HLLD).
-!       if ( .true. ) then
-        if ( ( aL >= ( aM - hllg_factor*aVL ) ) .or. &
-             ( ( aM + hllg_factor*aVR ) >= aR ) ) then
-
-           !f1 = 1.d0 / ( aR - aL )
-           f2 = aL * aR
-           F(i,j,k,bt1)   = f1*( aR*FL(bt1) - aL*FR(bt1) + f2*(VR(i,j,k,bt1)-VL(i,j,k,bt1)) )
-           F(i,j,k,bt2)   = f1*( aR*FL(bt2) - aL*FR(bt2) + f2*(VR(i,j,k,bt2)-VL(i,j,k,bt2)) )
-
-           at1 = U_hll(mt1) / U_hll(ro) ! vt1_HLL
-           at2 = U_hll(mt2) / U_hll(ro) ! vt2_HLL
-
-           enL = ( ( aL-VL(i,j,k,vn) )*UL(en) - ptL*VL(i,j,k,vn) + pt*aM + &
-                U_hll(bn)*( vBL - aM*U_hll(bn) - at1*U_hll(bt1) - at2*U_hll(bt2) ) ) / ( aL - aM )
-           enR = ( ( aR-VR(i,j,k,vn) )*UR(en) - ptR*VR(i,j,k,vn) + pt*aM + &
-                U_hll(bn)*( vBR - aM*U_hll(bn) - at1*U_hll(bt1) - at2*U_hll(bt2) ) ) / ( aR - aM )
-
-!          Weight factor, 0 or 1.  This looks tricky.
-           f1 = 0.5d0 + sign(0.5d0,aM)  !!  F = F(L*)
-           f2 = 1.d0 - f1               !!  F = F(R*)
-
-           F(i,j,k,mn)  = f1*( aL *( roL*aM - UL(mn) ) + FL(mn) ) &
-                        + f2*( aR *( roR*aM - UR(mn) ) + FR(mn) )
-           F(i,j,k,mt1) = f1*( aL *( roL*at1- UL(mt1)) + FL(mt1)) &
-                        + f2*( aR *( roR*at1- UR(mt1)) + FR(mt1))
-           F(i,j,k,mt2) = f1*( aL *( roL*at2- UL(mt2)) + FL(mt2)) &
-                        + f2*( aR *( roR*at2- UR(mt2)) + FR(mt2))
-           F(i,j,k,en)  = f1*( aL *( enL    - UL(en) ) + FL(en) ) &
-                        + f2*( aR *( enR    - UR(en) ) + FR(en) )
-           F(i,j,k,ro)  = f1*( aL *( roL    - VL(i,j,k,ro) ) + FL(ro) ) &
-                        + f2*( aR *( roR    - VR(i,j,k,ro) ) + FR(ro) )
-
-! ========== HLLD flux ==========
-        else
-
-!          Intermediate state (L*)
-           f1 = 1.d0 / ( VL(i,j,k,ro)*(aL-VL(i,j,k,vn))*(aL-aM) - U_hll(bn)**2 ) ! HLLD denominator
-           UL1(bt1) = VL(i,j,k,bt1) * f1 * ( VL(i,j,k,ro)*(aL-VL(i,j,k,vn))**2 - U_hll(bn)**2 )
-           UL1(bt2) = VL(i,j,k,bt2) * f1 * ( VL(i,j,k,ro)*(aL-VL(i,j,k,vn))**2 - U_hll(bn)**2 )
-           vt1L     = VL(i,j,k,vt1) - f1 * U_hll(bn)*VL(i,j,k,bt1)*(aM-VL(i,j,k,vn))
-           vt2L     = VL(i,j,k,vt2) - f1 * U_hll(bn)*VL(i,j,k,bt2)*(aM-VL(i,j,k,vn))
-
-           UL1(ro)  = roL
-           UL1(en)  = ( ( aL-VL(i,j,k,vn) )*UL(en) - ptL*VL(i,j,k,vn) + pt*aM + &
-                U_hll(bn)*( vBL - aM*U_hll(bn) - vt1L*UL1(bt1) - vt2L*UL1(bt2)) ) / ( aL - aM )
-           UL1(mn)  = roL * aM
-           UL1(mt1) = roL * vt1L
-           UL1(mt2) = roL * vt2L
-
-!          Intermediate state (R*)
-           f1 = 1.d0 / ( VR(i,j,k,ro)*(aR-VR(i,j,k,vn))*(aR-aM) - U_hll(bn)**2 ) ! HLLD denominator
-           UR1(bt1) = VR(i,j,k,bt1) * f1 * ( VR(i,j,k,ro)*(aR-VR(i,j,k,vn))**2 - U_hll(bn)**2 )
-           UR1(bt2) = VR(i,j,k,bt2) * f1 * ( VR(i,j,k,ro)*(aR-VR(i,j,k,vn))**2 - U_hll(bn)**2 )
-           vt1R     = VR(i,j,k,vt1) - f1 * U_hll(bn)*VR(i,j,k,bt1)*(aM-VR(i,j,k,vn))
-           vt2R     = VR(i,j,k,vt2) - f1 * U_hll(bn)*VR(i,j,k,bt2)*(aM-VR(i,j,k,vn))
-
-           UR1(ro)  = roR
-           UR1(en)  = ( ( aR-VR(i,j,k,vn) )*UR(en) - ptR*VR(i,j,k,vn) + pt*aM + &
-                U_hll(bn)*( vBR - aM*U_hll(bn) - vt1R*UR1(bt1) - vt2R*UR1(bt2)) ) / ( aR - aM )
-           UR1(mn)  = roR * aM
-           UR1(mt1) = roR * vt1R
-           UR1(mt2) = roR * vt2R
-
-!          rotational waves
-           aL1 = aM - aVL
-           aR1 = aM + aVR
-
-!          F = F(L*)
-           if( aL1 >= 0 ) then
-
-              F(i,j,k,mx:en) = aL *( UL1(mx:en) - UL(mx:en)   ) + FL(mx:en)
-              F(i,j,k,ro)    = aL *( UL1(ro)    - VL(i,j,k,ro)  ) + FL(ro)
-              F(i,j,k,bt1)   = aL *( UL1(bt1)   - VL(i,j,k,bt1) ) + FL(bt1)
-              F(i,j,k,bt2)   = aL *( UL1(bt2)   - VL(i,j,k,bt2) ) + FL(bt2)
-
-!          F = F(R*)
-           elseif( aR1 <= 0 ) then
-
-              F(i,j,k,mx:en) = aR *( UR1(mx:en) - UR(mx:en)   ) + FR(mx:en)
-              F(i,j,k,ro)    = aR *( UR1(ro)    - VR(i,j,k,ro)  ) + FR(ro)
-              F(i,j,k,bt1)   = aR *( UR1(bt1)   - VR(i,j,k,bt1) ) + FR(bt1)
-              F(i,j,k,bt2)   = aR *( UR1(bt2)   - VR(i,j,k,bt2) ) + FR(bt2)
-
-!          Central states are tricky
-!          Question: can we really rule out U_hll(bn) == 0 ?
-           else
-
-              roLs = sqrt( roL )  ! sqrt(ro(L*))
-              roRs = sqrt( roR )  ! sqrt(ro(R*))
-              f1   = 1.d0 / ( roLs + roRs )
-              f2   = sign( 1.d0, U_hll(bn) )
-              at1  = f1 * ( roLs*vt1L + roRs*vt1R + ( UR1(bt1)-UL1(bt1) )*f2 )
-              at2  = f1 * ( roLs*vt2L + roRs*vt2R + ( UR1(bt2)-UL1(bt2) )*f2 )
-              U2(bt1) = f1 * ( roLs*UR1(bt1) + roRs*UL1(bt1) + roLs*roRs*( vt1R-vt1L )*f2 )
-              U2(bt2) = f1 * ( roLs*UR1(bt2) + roRs*UL1(bt2) + roLs*roRs*( vt2R-vt2L )*f2 )
-
-!             F = F(L**)
-              if( aM >= 0 ) then
-
-                 U2(ro) = roL
-                 U2(en) = UL1(en) - roLs * ( vt1L*UL1(bt1) + vt2L*UL1(bt2) &
-                      - at1*U2(bt1) - at2*U2(bt2) ) * f2
-                 U2(mn)  = roL * aM
-                 U2(mt1) = roL * at1
-                 U2(mt2) = roL * at2
-
-                 F(i,j,k,mx:en) = aL1*U2(mx:en) - (aL1-aL)*UL1(mx:en) - aL*UL(mx:en) + FL(mx:en)
-                 F(i,j,k,ro)    = aL1*U2(ro)  - (aL1-aL)*UL1(ro)  - aL*VL(i,j,k,ro)  + FL(ro)
-                 F(i,j,k,bt1)   = aL1*U2(bt1) - (aL1-aL)*UL1(bt1) - aL*VL(i,j,k,bt1) + FL(bt1)
-                 F(i,j,k,bt2)   = aL1*U2(bt2) - (aL1-aL)*UL1(bt2) - aL*VL(i,j,k,bt2) + FL(bt2)
-
-!             F = F(R**)
-              else
-
-                 U2(ro) = roR
-                 U2(en) = UR1(en) + roRs * ( vt1R*UR1(bt1) + vt2R*UR1(bt2) &
-                      - at1*U2(bt1) - at2*U2(bt2) ) * f2
-                 U2(mn)  = roR * aM
-                 U2(mt1) = roR * at1
-                 U2(mt2) = roR * at2
-
-                 F(i,j,k,mx:en) = aR1*U2(mx:en) - (aR1-aR)*UR1(mx:en) - aR*UR(mx:en) + FR(mx:en)
-                 F(i,j,k,ro)    = aR1*U2(ro)  - (aR1-aR)*UR1(ro)  - aR*VR(i,j,k,ro)  + FR(ro)
-                 F(i,j,k,bt1)   = aR1*U2(bt1) - (aR1-aR)*UR1(bt1) - aR*VR(i,j,k,bt1) + FR(bt1)
-                 F(i,j,k,bt2)   = aR1*U2(bt2) - (aR1-aR)*UR1(bt2) - aR*VR(i,j,k,bt2) + FR(bt2)
-
-              endif
-
-           endif
-
-        endif
-
-     endif
-
-     F(i,j,k,bn) = 0.5d0*(     ( VL(i,j,k,ps)+VR(i,j,k,ps) ) - ch*( VR(i,j,k,bn)-VL(i,j,k,bn) ) )
-     F(i,j,k,ps) = 0.5d0*( ch2*( VL(i,j,k,bn)+VR(i,j,k,bn) ) - ch*( VR(i,j,k,ps)-VL(i,j,k,ps) ) )
-
-  enddo
-  enddo
-  enddo
-!$omp end parallel do
-
-  !-----------------------------------------------------------------------
-  !   LHLLD solver (experimental)
-  !-----------------------------------------------------------------------
-  case(4)
-!$omp parallel do private(i,j,k,v2,B2,vBL,vBR,UL,UR,FL,FR,f1,f2) &
-!$omp private(aL,aR,aM,at1,at2,ptL,ptR,pt,roL,roR,enL,enR,U_hll) &
-!$omp private(aL1,aR1,aVL,aVR,UL1,UR1,U2,vt1L,vt1R,vt2L,vt2R,roLs,roRs)
-  do k=ks,ke
-  do j=js,je
-  do i=is,ie
-
-!    VL --> UL
-     v2 = dot_product( VL(i,j,k,vx:vz), VL(i,j,k,vx:vz) )
-     B2 = dot_product( VL(i,j,k,bx:bz), VL(i,j,k,bx:bz) )
-     vBL= dot_product( VL(i,j,k,vx:vz), VL(i,j,k,bx:bz) )
-     UL(mx:mz) = VL(i,j,k,ro) * VL(i,j,k,vx:vz)
-     UL(en)    = 0.5d0 * ( VL(i,j,k,ro)*v2 + B2 ) + r1*VL(i,j,k,pr)
-!    VL --> FL
-     FL(ro)  = VL(i,j,k,ro) * VL(i,j,k,vn)
-     FL(mn)  = VL(i,j,k,ro)*VL(i,j,k,vn)*VL(i,j,k,vn)  - VL(i,j,k,bn)*VL(i,j,k,bn) + VL(i,j,k,pr) + 0.5d0*B2
-     FL(mt1) = VL(i,j,k,ro)*VL(i,j,k,vn)*VL(i,j,k,vt1) - VL(i,j,k,bn)*VL(i,j,k,bt1)
-     FL(mt2) = VL(i,j,k,ro)*VL(i,j,k,vn)*VL(i,j,k,vt2) - VL(i,j,k,bn)*VL(i,j,k,bt2)
-     FL(en)  = ( 0.5d0*VL(i,j,k,ro)*v2 + r2*VL(i,j,k,pr) + B2 ) * VL(i,j,k,vn) - vBL * VL(i,j,k,bn)
-     FL(bt1) = VL(i,j,k,vn)*VL(i,j,k,bt1)-VL(i,j,k,bn)*VL(i,j,k,vt1)
-     FL(bt2) = VL(i,j,k,vn)*VL(i,j,k,bt2)-VL(i,j,k,bn)*VL(i,j,k,vt2)
-
-!    VL --> fast mode^2, total pressure
-     f1 = gamma * VL(i,j,k,pr) ! f1: gamma p
-     f2 = 4 * VL(i,j,k,bn)**2  ! f2: 4 B_n^2
-!    vfL = sqrt( ( (f1+B2) + sqrt( (f1+B2)**2 - f1*f2 )) / ( 2*VL(i,j,k,ro) ))
-     aL  = ( (f1+B2) + sqrt(max( (f1+B2)**2 - f1*f2, 0.d0 ))) / ( 2*VL(i,j,k,ro) )
-     ptL = VL(i,j,k,pr) + 0.5d0*B2
-!    LHLLD
-     f1  = VL(i,j,k,ro) * v2
-     aL1 = ( (f1+B2) + sqrt(max( (f1+B2)**2 - f1*f2, 0.d0 ))) / ( 2*VL(i,j,k,ro) )
-
-!    VR --> UR
-     v2 = dot_product( VR(i,j,k,vx:vz), VR(i,j,k,vx:vz) )
-     B2 = dot_product( VR(i,j,k,bx:bz), VR(i,j,k,bx:bz) )
-     vBR= dot_product( VR(i,j,k,vx:vz), VR(i,j,k,bx:bz) )
-     UR(mx:mz) = VR(i,j,k,ro) * VR(i,j,k,vx:vz)
-     UR(en)    = 0.5d0 * ( VR(i,j,k,ro)*v2 + B2 ) + r1*VR(i,j,k,pr)
-!    VR --> FR
-     FR(ro)  = VR(i,j,k,ro) * VR(i,j,k,vn)
-     FR(mn)  = VR(i,j,k,ro)*VR(i,j,k,vn)*VR(i,j,k,vn)  - VR(i,j,k,bn)*VR(i,j,k,bn) + VR(i,j,k,pr) + 0.5d0*B2
-     FR(mt1) = VR(i,j,k,ro)*VR(i,j,k,vn)*VR(i,j,k,vt1) - VR(i,j,k,bn)*VR(i,j,k,bt1)
-     FR(mt2) = VR(i,j,k,ro)*VR(i,j,k,vn)*VR(i,j,k,vt2) - VR(i,j,k,bn)*VR(i,j,k,bt2)
-     FR(en)  = ( 0.5d0*VR(i,j,k,ro)*v2 + r2*VR(i,j,k,pr) + B2 ) * VR(i,j,k,vn) - vBR * VR(i,j,k,bn)
-     FR(bt1) = VR(i,j,k,vn)*VR(i,j,k,bt1)-VR(i,j,k,bn)*VR(i,j,k,vt1)
-     FR(bt2) = VR(i,j,k,vn)*VR(i,j,k,bt2)-VR(i,j,k,bn)*VR(i,j,k,vt2)
-
-!    VR --> fast mode^2, total pressure
-     f1 = gamma * VR(i,j,k,pr) ! f1: gamma p
-     f2 = 4 * VR(i,j,k,bn)**2  ! f2: 4 B_n^2
-!    vfR = sqrt( ( (f1+B2) + sqrt( (f1+B2)**2 - f1*f2 )) / ( 2*VR(i,j,k,ro) ))
-     aR  = ( (f1+B2) + sqrt(max( (f1+B2)**2 - f1*f2, 0.d0 ))) / ( 2*VR(i,j,k,ro) )
-     ptR = VR(i,j,k,pr) + 0.5d0*B2
-!    LHLLD
-     f1  = VR(i,j,k,ro) * v2
-     aR1 = ( (f1+B2) + sqrt(max( (f1+B2)**2 - f1*f2, 0.d0 ))) / ( 2*VR(i,j,k,ro) )
-
-!    pressure correction factor psi (f2)
-     f1 = min( 1.d0, max( aL1, aR1 ) / max( aL, aR ) )  ! chi**2
-     f2 = 2 * sqrt(f1) - f1  ! psi
-
-!    Riemann fan speed (MK05 eq. 67)
-     f1 = sqrt( max( aL, aR ) )  ! faster fast-wave (This aL [aR] stores vfL^2 [vfR^2])
-     aL = min( VL(i,j,k,vn), VR(i,j,k,vn) ) - f1
-     aR = max( VL(i,j,k,vn), VR(i,j,k,vn) ) + f1
-
-!    F = F(L)
-     if ( aL >= 0 ) then
-        F(i,j,k,:) = FL(:)
-!    F = F(R)
-     elseif ( aR <= 0 ) then
-        F(i,j,k,:) = FR(:)
-
-!    HLLC/HLLD flux
-     else
-
-!       HLL state
-        f1 = 1.d0 / ( aR - aL )
-        U_hll(mx:mz) = f1*( aR*UR(mx:mz) - aL*UL(mx:mz) - FR(mx:mz) + FL(mx:mz) )
-        U_hll(ro:bz) = f1*( aR*VR(i,j,k,ro:bz) - aL*VL(i,j,k,ro:bz) - FR(ro:bz) + FL(ro:bz) )
-
-!       entropy wave
-        aM = U_hll(mn) / U_hll(ro)
-
-!       Total pressure
-!       pt  = ptL + VL(i,j,k,ro) * ( aL - VL(i,j,k,vn) ) * ( aM - VL(i,j,k,vn) )
-!       f2 (psi) is defined 25 lines earlier
-        pt  = ( VR(i,j,k,ro)*ptL*(aR-VR(i,j,k,vn)) - VL(i,j,k,ro)*ptR*(aL-VL(i,j,k,vn)) &
-             + f2*VL(i,j,k,ro)*VR(i,j,k,ro)*(aR-VR(i,j,k,vn))*(aL-VL(i,j,k,vn))*(VR(i,j,k,vn)-VL(i,j,k,vn)) ) &
-             / ( VR(i,j,k,ro)*(aR-VR(i,j,k,vn)) - VL(i,j,k,ro)*(aL-VL(i,j,k,vn)) )
-        roL = VL(i,j,k,ro) * ( aL - VL(i,j,k,vn) ) / ( aL - aM ) ! ro(L*)
-        roR = VR(i,j,k,ro) * ( aR - VR(i,j,k,vn) ) / ( aR - aM ) ! ro(R*)
-
-!       For logical consistency, we employ Bn_hll as B_x in the intermediate states
-        aVL = abs( U_hll(bn) )/sqrt( roL )  ! Alfven wave (L)
-        aVR = abs( U_hll(bn) )/sqrt( roR )  ! Alfven wave (R)
-
-!       Intermediate state (L*)
-        f1 = 1.d0 / ( VL(i,j,k,ro)*(aL-VL(i,j,k,vn))*(aL-aM) - U_hll(bn)**2 ) ! HLLD denominator
-        UL1(bt1) = VL(i,j,k,bt1) * f1 * ( VL(i,j,k,ro)*(aL-VL(i,j,k,vn))**2 - U_hll(bn)**2 )
-        UL1(bt2) = VL(i,j,k,bt2) * f1 * ( VL(i,j,k,ro)*(aL-VL(i,j,k,vn))**2 - U_hll(bn)**2 )
-        vt1L     = VL(i,j,k,vt1) - f1 * U_hll(bn)*VL(i,j,k,bt1)*(aM-VL(i,j,k,vn))
-        vt2L     = VL(i,j,k,vt2) - f1 * U_hll(bn)*VL(i,j,k,bt2)*(aM-VL(i,j,k,vn))
-
-        UL1(ro)  = roL
-        UL1(en)  = ( ( aL-VL(i,j,k,vn) )*UL(en) - ptL*VL(i,j,k,vn) + pt*aM + &
-             U_hll(bn)*( vBL - aM*U_hll(bn) - vt1L*UL1(bt1) - vt2L*UL1(bt2)) ) / ( aL - aM )
-        UL1(mn)  = roL * aM
-        UL1(mt1) = roL * vt1L
-        UL1(mt2) = roL * vt2L
-
-!       Intermediate state (R*)
-        f1 = 1.d0 / ( VR(i,j,k,ro)*(aR-VR(i,j,k,vn))*(aR-aM) - U_hll(bn)**2 ) ! HLLD denominator
-        UR1(bt1) = VR(i,j,k,bt1) * f1 * ( VR(i,j,k,ro)*(aR-VR(i,j,k,vn))**2 - U_hll(bn)**2 )
-        UR1(bt2) = VR(i,j,k,bt2) * f1 * ( VR(i,j,k,ro)*(aR-VR(i,j,k,vn))**2 - U_hll(bn)**2 )
-        vt1R     = VR(i,j,k,vt1) - f1 * U_hll(bn)*VR(i,j,k,bt1)*(aM-VR(i,j,k,vn))
-        vt2R     = VR(i,j,k,vt2) - f1 * U_hll(bn)*VR(i,j,k,bt2)*(aM-VR(i,j,k,vn))
-
-        UR1(ro)  = roR
-        UR1(en)  = ( ( aR-VR(i,j,k,vn) )*UR(en) - ptR*VR(i,j,k,vn) + pt*aM + &
-             U_hll(bn)*( vBR - aM*U_hll(bn) - vt1R*UR1(bt1) - vt2R*UR1(bt2)) ) / ( aR - aM )
-        UR1(mn)  = roR * aM
-        UR1(mt1) = roR * vt1R
-        UR1(mt2) = roR * vt2R
-
-!       rotational waves
-        aL1 = aM - aVL
-        aR1 = aM + aVR
-
-!       F = F(L*)
-        if( aL1 >= 0 ) then
-
-           F(i,j,k,mx:en) = aL *( UL1(mx:en) - UL(mx:en)   ) + FL(mx:en)
-           F(i,j,k,ro)    = aL *( UL1(ro)    - VL(i,j,k,ro)  ) + FL(ro)
-           F(i,j,k,bt1)   = aL *( UL1(bt1)   - VL(i,j,k,bt1) ) + FL(bt1)
-           F(i,j,k,bt2)   = aL *( UL1(bt2)   - VL(i,j,k,bt2) ) + FL(bt2)
-
-!       F = F(R*)
-        elseif( aR1 <= 0 ) then
-
-           F(i,j,k,mx:en) = aR *( UR1(mx:en) - UR(mx:en)   ) + FR(mx:en)
-           F(i,j,k,ro)    = aR *( UR1(ro)    - VR(i,j,k,ro)  ) + FR(ro)
-           F(i,j,k,bt1)   = aR *( UR1(bt1)   - VR(i,j,k,bt1) ) + FR(bt1)
-           F(i,j,k,bt2)   = aR *( UR1(bt2)   - VR(i,j,k,bt2) ) + FR(bt2)
-
-!       Central states are tricky
-!       Question: can we really rule out U_hll(bn) == 0 ?
-        else
-
-           roLs = sqrt( roL )  ! sqrt(ro(L*))
-           roRs = sqrt( roR )  ! sqrt(ro(R*))
-           f1   = 1.d0 / ( roLs + roRs )
-           f2   = sign( 1.d0, U_hll(bn) )
-           at1  = f1 * ( roLs*vt1L + roRs*vt1R + ( UR1(bt1)-UL1(bt1) )*f2 )
-           at2  = f1 * ( roLs*vt2L + roRs*vt2R + ( UR1(bt2)-UL1(bt2) )*f2 )
-           U2(bt1) = f1 * ( roLs*UR1(bt1) + roRs*UL1(bt1) + roLs*roRs*( vt1R-vt1L )*f2 )
-           U2(bt2) = f1 * ( roLs*UR1(bt2) + roRs*UL1(bt2) + roLs*roRs*( vt2R-vt2L )*f2 )
-
-!          F = F(L**)
-           if( aM >= 0 ) then
-
-              U2(ro) = roL
-              U2(en) = UL1(en) - roLs * ( vt1L*UL1(bt1) + vt2L*UL1(bt2) &
-                   - at1*U2(bt1) - at2*U2(bt2) ) * f2
-              U2(mn)  = roL * aM
-              U2(mt1) = roL * at1
-              U2(mt2) = roL * at2
-
-              F(i,j,k,mx:en) = aL1*U2(mx:en) - (aL1-aL)*UL1(mx:en) - aL*UL(mx:en) + FL(mx:en)
-              F(i,j,k,ro)    = aL1*U2(ro)  - (aL1-aL)*UL1(ro)  - aL*VL(i,j,k,ro)  + FL(ro)
-              F(i,j,k,bt1)   = aL1*U2(bt1) - (aL1-aL)*UL1(bt1) - aL*VL(i,j,k,bt1) + FL(bt1)
-              F(i,j,k,bt2)   = aL1*U2(bt2) - (aL1-aL)*UL1(bt2) - aL*VL(i,j,k,bt2) + FL(bt2)
-
-!          F = F(R**)
-           else
-
-              U2(ro) = roR
-              U2(en) = UR1(en) + roRs * ( vt1R*UR1(bt1) + vt2R*UR1(bt2) &
-                   - at1*U2(bt1) - at2*U2(bt2) ) * f2
-              U2(mn)  = roR * aM
-              U2(mt1) = roR * at1
-              U2(mt2) = roR * at2
-
-              F(i,j,k,mx:en) = aR1*U2(mx:en) - (aR1-aR)*UR1(mx:en) - aR*UR(mx:en) + FR(mx:en)
-              F(i,j,k,ro)    = aR1*U2(ro)  - (aR1-aR)*UR1(ro)  - aR*VR(i,j,k,ro)  + FR(ro)
-              F(i,j,k,bt1)   = aR1*U2(bt1) - (aR1-aR)*UR1(bt1) - aR*VR(i,j,k,bt1) + FR(bt1)
-              F(i,j,k,bt2)   = aR1*U2(bt2) - (aR1-aR)*UR1(bt2) - aR*VR(i,j,k,bt2) + FR(bt2)
-
-           endif
-
-        endif
-
-     endif
-
-     F(i,j,k,bn) = 0.5d0*(     ( VL(i,j,k,ps)+VR(i,j,k,ps) ) - ch*( VR(i,j,k,bn)-VL(i,j,k,bn) ) )
-     F(i,j,k,ps) = 0.5d0*( ch2*( VL(i,j,k,bn)+VR(i,j,k,bn) ) - ch*( VR(i,j,k,ps)-VL(i,j,k,ps) ) )
-
-  enddo
-  enddo
-  enddo
-!$omp end parallel do
-
-  end select
-  !-----------------------------------------------------------------------
-
-  return
-end subroutine flux_solver
+  real(8), parameter, private :: hllg_factor = 1.001d0   ! threshold of the switch to HLLC-G
+
+contains
+
+  ! L, R: primitive variables (vx:pr) and ro:ps left and right of the faces.
+  subroutine flux_row(F,L,R,nd,n,ch,dir,type)
+    integer, intent(in)  :: nd, n, dir, type
+    real(8), intent(out) :: F(nd,var1)
+    real(8), intent(in)  :: L(nd,var1), R(nd,var1), ch
+    integer :: i, bn
+    real(8) :: ch2
+    if( type >= 2 ) then
+       call contact_row(F,L,R,nd,n,dir,type)
+    else
+       call hll_row(F,L,R,nd,n,dir,type)
+    endif
+    bn = bx+dir-1;  ch2 = ch**2
+!$omp simd
+    do i=1,n
+       F(i,bn) = 0.5d0*(     ( L(i,ps)+R(i,ps) ) - ch*( R(i,bn)-L(i,bn) ) )
+       F(i,ps) = 0.5d0*( ch2*( L(i,bn)+R(i,bn) ) - ch*( R(i,ps)-L(i,ps) ) )
+    enddo
+  end subroutine flux_row
+
+  !---------------------------------------------------------------------
+  !  One B_n and psi per face: the exact Riemann solution of the 2x2 GLM
+  !  system, which decouples from the plasma (Dedner et al. 2002, sect. 4).
+  !  With the two sides' own B_n, the HLLC and HLLD fluxes left and right of
+  !  the contact differ by the jump of B_n^2 and round-off picks the side
+  !  wherever the normal velocity is zero. F(bn) and F(ps) are not changed.
+  !---------------------------------------------------------------------
+  subroutine glm_row(L,R,nd,n,ch,dir)
+    integer, intent(in) :: nd, n, dir
+    real(8), intent(inout) :: L(nd,var1), R(nd,var1)
+    real(8), intent(in) :: ch
+    integer :: i, bn
+    real(8) :: b, p
+    bn = bx+dir-1
+!$omp simd private(b,p)
+    do i=1,n
+       b = 0.5d0*( L(i,bn)+R(i,bn) - ( R(i,ps)-L(i,ps) )/ch )
+       p = 0.5d0*( L(i,ps)+R(i,ps) - ch*( R(i,bn)-L(i,bn) ) )
+       L(i,bn) = b;  R(i,bn) = b
+       L(i,ps) = p;  R(i,ps) = p
+    enddo
+  end subroutine glm_row
+
+  !---------------------------------------------------------------------
+  subroutine hll_row(F,L,R,nd,n,dir,type)
+    integer, intent(in)  :: nd, n, dir, type
+    real(8), intent(out) :: F(nd,var1)
+    real(8), intent(in)  :: L(nd,var1), R(nd,var1)
+    integer :: i, vn, vt1, vt2, bn, bt1, bt2
+    real(8) :: r1, r2, g, f1, f2, B2
+    real(8) :: rL, uL, vL, wL, pgL, nL, yL, zL, eL, cL, qL, sL
+    real(8) :: rR, uR, vR, wR, pgR, nR, yR, zR, eR, cR, qR, sR
+    logical :: llf
+    llf = type == 0
+    g = gamma;  r1 = 1.d0/(g-1.d0);  r2 = g/(g-1.d0)
+    vn = vx+dir-1;  vt1 = vx+mod(dir,3);  vt2 = vx+mod(dir+1,3)
+    bn = bx+dir-1;  bt1 = bx+mod(dir,3);  bt2 = bx+mod(dir+1,3)
+!$omp simd private(f1,f2,B2,rL,uL,vL,wL,pgL,nL,yL,zL,eL,cL,qL,sL,rR,uR,vR,wR,pgR,nR,yR,zR,eR,cR,qR,sR)
+    do i=1,n
+       rL = L(i,ro); uL = L(i,vn); vL = L(i,vt1); wL = L(i,vt2)
+       pgL = L(i,pr); nL = L(i,bn); yL = L(i,bt1); zL = L(i,bt2)
+       B2 = nL*nL + yL*yL + zL*zL
+       qL = 0.5d0*rL*( uL*uL + vL*vL + wL*wL )
+       eL = qL + 0.5d0*B2 + r1*pgL
+       qL = ( qL + r2*pgL + B2 )*uL - ( uL*nL + vL*yL + wL*zL )*nL    ! energy flux
+       f1 = g*pgL;  f2 = f1+B2
+       cL = ( f2 + sqrt( max( f2*f2 - 4*f1*nL*nL, 0.d0 ) ) )/( 2*rL )
+       sL = pgL + 0.5d0*B2
+
+       rR = R(i,ro); uR = R(i,vn); vR = R(i,vt1); wR = R(i,vt2)
+       pgR = R(i,pr); nR = R(i,bn); yR = R(i,bt1); zR = R(i,bt2)
+       B2 = nR*nR + yR*yR + zR*zR
+       qR = 0.5d0*rR*( uR*uR + vR*vR + wR*wR )
+       eR = qR + 0.5d0*B2 + r1*pgR
+       qR = ( qR + r2*pgR + B2 )*uR - ( uR*nR + vR*yR + wR*zR )*nR
+       f1 = g*pgR;  f2 = f1+B2
+       cR = ( f2 + sqrt( max( f2*f2 - 4*f1*nR*nR, 0.d0 ) ) )/( 2*rR )
+       sR = pgR + 0.5d0*B2
+
+       ! wave speeds cL < 0 < cR
+       if( llf ) then
+          cR = max( abs(uL)+sqrt(cL), abs(uR)+sqrt(cR) );  cL = -cR
+       else
+          f1 = sqrt( max( cL, cR ) )
+          cL = min( min(uL,uR)-f1, 0.d0 );  cR = max( max(uL,uR)+f1, 0.d0 )
+       endif
+       f1 = 1.d0/( cR-cL );  f2 = cL*cR
+       F(i,mx+vn-vx)  = f1*( cR*( rL*uL*uL - nL*nL + sL ) - cL*( rR*uR*uR - nR*nR + sR ) + f2*( rR*uR - rL*uL ) )
+       F(i,mx+vt1-vx) = f1*( cR*( rL*uL*vL - nL*yL ) - cL*( rR*uR*vR - nR*yR ) + f2*( rR*vR - rL*vL ) )
+       F(i,mx+vt2-vx) = f1*( cR*( rL*uL*wL - nL*zL ) - cL*( rR*uR*wR - nR*zR ) + f2*( rR*wR - rL*wL ) )
+       F(i,en)  = f1*( cR*qL - cL*qR + f2*( eR - eL ) )
+       F(i,ro)  = f1*( cR*rL*uL - cL*rR*uR + f2*( rR - rL ) )
+       F(i,bt1) = f1*( cR*( uL*yL - nL*vL ) - cL*( uR*yR - nR*vR ) + f2*( yR - yL ) )
+       F(i,bt2) = f1*( cR*( uL*zL - nL*wL ) - cL*( uR*zR - nR*wR ) + f2*( zR - zL ) )
+    enddo
+  end subroutine hll_row
+
+  !---------------------------------------------------------------------
+  !  HLLC-G, HLLD and LHLLD. States: L, R (outer), Ls, Rs (star, behind the
+  !  fast wave), 2 (between the Alfven waves). With S the side of the face
+  !  the contact leaves it on, the flux is
+  !     F = F(S) + aS (Us - U) + a1 (U2 - Us),
+  !  aS and a1 being the speeds of S's fast and Alfven waves, set to zero
+  !  if the wave does not cross the face.
+  !---------------------------------------------------------------------
+  subroutine contact_row(F,L,R,nd,n,dir,type)
+    integer, intent(in)  :: nd, n, dir, type
+    real(8), intent(out) :: F(nd,var1)
+    real(8), intent(in)  :: L(nd,var1), R(nd,var1)
+    integer :: i, vn, vt1, vt2, bn, bt1, bt2, mn, mt1, mt2
+    real(8) :: r1, r2, g, f1, f2, B2, V2, psi, h1, h2
+    real(8) :: rL, uL, vL, wL, pgL, nL, yL, zL, eL, bL, aL, tL
+    real(8) :: rR, uR, vR, wR, pgR, nR, yR, zR, eR, bR, aR, tR
+    real(8) :: fLv, fLw, fLy, fLz, fRv, fRw, fRy, fRz
+    real(8) :: rh, aM, Bh, vh, wh, yh, zh, pt, rLs, rRs, qL, qR, cL, cR
+    real(8) :: vLs, wLs, yLs, zLs, vRs, wRs, yRs, zRs
+    real(8) :: sg, v2s, w2s, y2s, z2s
+    real(8) :: s, rS, uS, vS, wS, nS, yS, zS, eS, bS, tS, aS, rSs, vSs, wSs, ySs, zSs, eSs, qS, a1, e2s
+    logical :: left, single, hllc, low
+
+    hllc = type == 2;  low = type == 4
+    g = gamma;  r1 = 1.d0/(g-1.d0);  r2 = g/(g-1.d0)
+    vn = vx+dir-1;  vt1 = vx+mod(dir,3);  vt2 = vx+mod(dir+1,3)
+    mn = mx+dir-1;  mt1 = mx+mod(dir,3);  mt2 = mx+mod(dir+1,3)
+    bn = bx+dir-1;  bt1 = bx+mod(dir,3);  bt2 = bx+mod(dir+1,3)
+
+!$omp simd private(f1,f2,B2,V2,psi,h1,h2,rL,uL,vL,wL,pgL,nL,yL,zL,eL,bL,aL,tL) &
+!$omp      private(rR,uR,vR,wR,pgR,nR,yR,zR,eR,bR,aR,tR,fLv,fLw,fLy,fLz,fRv,fRw,fRy,fRz) &
+!$omp      private(rh,aM,Bh,vh,wh,yh,zh,pt,rLs,rRs,qL,qR,cL,cR,vLs,wLs,yLs,zLs,vRs,wRs,yRs,zRs) &
+!$omp      private(sg,v2s,w2s,y2s,z2s,s,rS,uS,vS,wS,nS,yS,zS,eS,bS,tS,aS,rSs,vSs,wSs,ySs,zSs,eSs,qS,a1,e2s) &
+!$omp      private(left,single)
+    do i=1,n
+       psi = 1.d0;  h1 = 0.d0;  h2 = 0.d0
+       ! outer states: total energy e, v.B b, total pressure t, squared fast speed a
+       rL = L(i,ro); uL = L(i,vn); vL = L(i,vt1); wL = L(i,vt2)
+       pgL = L(i,pr); nL = L(i,bn); yL = L(i,bt1); zL = L(i,bt2)
+       V2 = uL*uL + vL*vL + wL*wL;  B2 = nL*nL + yL*yL + zL*zL
+       bL = uL*nL + vL*yL + wL*zL
+       eL = 0.5d0*( rL*V2 + B2 ) + r1*pgL
+       tL = pgL + 0.5d0*B2
+       f1 = g*pgL;  f2 = f1+B2
+       aL = ( f2 + sqrt( max( f2*f2 - 4*f1*nL*nL, 0.d0 ) ) )/( 2*rL )
+       if( low ) then
+          f1 = rL*V2;  f2 = f1+B2
+          h1 = ( f2 + sqrt( max( f2*f2 - 4*f1*nL*nL, 0.d0 ) ) )/( 2*rL )
+       endif
+
+       rR = R(i,ro); uR = R(i,vn); vR = R(i,vt1); wR = R(i,vt2)
+       pgR = R(i,pr); nR = R(i,bn); yR = R(i,bt1); zR = R(i,bt2)
+       V2 = uR*uR + vR*vR + wR*wR;  B2 = nR*nR + yR*yR + zR*zR
+       bR = uR*nR + vR*yR + wR*zR
+       eR = 0.5d0*( rR*V2 + B2 ) + r1*pgR
+       tR = pgR + 0.5d0*B2
+       f1 = g*pgR;  f2 = f1+B2
+       aR = ( f2 + sqrt( max( f2*f2 - 4*f1*nR*nR, 0.d0 ) ) )/( 2*rR )
+       if( low ) then
+          f1 = rR*V2;  f2 = f1+B2
+          h2 = ( f2 + sqrt( max( f2*f2 - 4*f1*nR*nR, 0.d0 ) ) )/( 2*rR )
+          f1 = min( 1.d0, max(h1,h2)/max(aL,aR) )
+          psi = 2*sqrt(f1) - f1                    ! correction of the pressure at low Mach numbers
+       endif
+
+       ! fan speed (MK05 eq. 67)
+       f1 = sqrt( max( aL, aR ) )
+       aL = min(uL,uR) - f1;  aR = max(uL,uR) + f1
+
+       ! tangential momentum and induction fluxes, HLL averages
+       fLv = rL*uL*vL - nL*yL;  fLw = rL*uL*wL - nL*zL;  fLy = uL*yL - nL*vL;  fLz = uL*zL - nL*wL
+       fRv = rR*uR*vR - nR*yR;  fRw = rR*uR*wR - nR*zR;  fRy = uR*yR - nR*vR;  fRz = uR*zR - nR*wR
+       f1 = 1.d0/( aR-aL )
+       rh = f1*( aR*rR - aL*rL - rR*uR + rL*uL )
+       aM = f1*( aR*rR*uR - aL*rL*uL - ( rR*uR*uR - nR*nR + tR ) + ( rL*uL*uL - nL*nL + tL ) )/rh
+       vh = f1*( aR*rR*vR - aL*rL*vL - fRv + fLv )/rh
+       wh = f1*( aR*rR*wR - aL*rL*wL - fRw + fLw )/rh
+       Bh = f1*( aR*nR - aL*nL )
+       yh = f1*( aR*yR - aL*yL - fRy + fLy )
+       zh = f1*( aR*zR - aL*zL - fRz + fLz )
+
+       ! star states
+       qL = rL*( aL-uL );  qR = rR*( aR-uR )
+       if( low ) then
+          pt = ( qR*tL - qL*tR + psi*qL*qR*( uR-uL ) )/( qR-qL )
+       else
+          pt = tL + qL*( aM-uL )
+       endif
+       rLs = qL/( aL-aM );  rRs = qR/( aR-aM )
+       cL = sqrt( rLs );  cR = sqrt( rRs )
+       single = hllc .or. aL >= aM - hllg_factor*abs(Bh)/cL .or. aM + hllg_factor*abs(Bh)/cR >= aR
+       if( single ) then
+          vLs = vh;  wLs = wh;  yLs = yh;  zLs = zh
+          vRs = vh;  wRs = wh;  yRs = yh;  zRs = zh
+       else
+          f1 = 1.d0/( qL*( aL-aM ) - Bh*Bh )
+          f2 = f1*( qL*( aL-uL ) - Bh*Bh );  yLs = yL*f2;  zLs = zL*f2
+          f2 = f1*Bh*( aM-uL );              vLs = vL - f2*yL;  wLs = wL - f2*zL
+          f1 = 1.d0/( qR*( aR-aM ) - Bh*Bh )
+          f2 = f1*( qR*( aR-uR ) - Bh*Bh );  yRs = yR*f2;  zRs = zR*f2
+          f2 = f1*Bh*( aM-uR );              vRs = vR - f2*yR;  wRs = wR - f2*zR
+       endif
+
+       ! between the Alfven waves
+       sg  = sign( 1.d0, Bh )
+       f1  = 1.d0/( cL+cR )
+       v2s = f1*( cL*vLs + cR*vRs + ( yRs-yLs )*sg )
+       w2s = f1*( cL*wLs + cR*wRs + ( zRs-zLs )*sg )
+       y2s = f1*( cL*yRs + cR*yLs + cL*cR*( vRs-vLs )*sg )
+       z2s = f1*( cL*zRs + cR*zLs + cL*cR*( wRs-wLs )*sg )
+
+       left = aM >= 0.d0
+       if( left ) then
+          s = -1.d0
+          rS = rL; uS = uL; vS = vL; wS = wL; nS = nL; yS = yL; zS = zL; eS = eL; bS = bL; tS = tL
+          aS = aL;  rSs = rLs;  vSs = vLs;  wSs = wLs;  ySs = yLs;  zSs = zLs;  qS = cL
+       else
+          s = 1.d0
+          rS = rR; uS = uR; vS = vR; wS = wR; nS = nR; yS = yR; zS = zR; eS = eR; bS = bR; tS = tR
+          aS = aR;  rSs = rRs;  vSs = vRs;  wSs = wRs;  ySs = yRs;  zSs = zRs;  qS = cR
+       endif
+       eSs = ( ( aS-uS )*eS - tS*uS + pt*aM + Bh*( bS - aM*Bh - vSs*ySs - wSs*zSs ) )/( aS-aM )
+       e2s = eSs + s*sg*qS*( vSs*ySs + wSs*zSs - v2s*y2s - w2s*z2s )
+       a1  = aM + s*abs(Bh)/qS
+       if( single ) a1 = 0.d0
+       if( left ) then
+          aS = min( aS, 0.d0 );  a1 = min( a1, 0.d0 )
+       else
+          aS = max( aS, 0.d0 );  a1 = max( a1, 0.d0 )
+       endif
+       if( aS == 0.d0 ) a1 = 0.d0
+
+       F(i,ro)  = rS*uS + aS*( rSs - rS )
+       F(i,mn)  = rS*uS*uS - nS*nS + tS + aS*( rSs*aM - rS*uS )
+       F(i,mt1) = rS*uS*vS - nS*yS + aS*( rSs*vSs - rS*vS ) + a1*rSs*( v2s-vSs )
+       F(i,mt2) = rS*uS*wS - nS*zS + aS*( rSs*wSs - rS*wS ) + a1*rSs*( w2s-wSs )
+       F(i,en)  = ( eS + tS )*uS - bS*nS + aS*( eSs - eS ) + a1*( e2s-eSs )
+       F(i,bt1) = uS*yS - nS*vS + aS*( ySs - yS ) + a1*( y2s-ySs )
+       F(i,bt2) = uS*zS - nS*wS + aS*( zSs - zS ) + a1*( z2s-zSs )
+    enddo
+  end subroutine contact_row
 
 end module flux_solver_mod

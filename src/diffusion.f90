@@ -6,104 +6,160 @@
 !  eta is eta_body between two solid cells, half of it on the surface and
 !  zero in the plasma, so the field stays continuous across the surface.
 !  The gas pressure is left unchanged: Joule heat goes to the body.
+!
+!  Only the box around the body is touched, and only ranks that hold a part
+!  of it (or of the layer next to it) exchange ghost cells.
 !-----------------------------------------------------------------------
 module diffusion
   use umbra_param
-  use boundary, only : exchange_vector
+  use parallel
   use body_mod, only : solid
   implicit none
-  integer, private :: ilo(3), ihi(3)
-  logical, private :: active = .false.
+  integer, private :: b1(3), b2(3)     ! cells of this rank the diffusion changes
+  integer, private :: g1(3), g2(3)     ! the same with the ghost cells it reads
+  logical, private :: on(2,3), active = .false.
+  real(8), allocatable, private, dimension(:,:,:,:) :: w, Y0, Y1, Y2, R
+  real(8), allocatable, private, dimension(:,:,:)   :: Ep, Eq
   integer :: stages = 0
 
 contains
 
   subroutine diffusion_init(ix,jx,kx)
     integer, intent(in) :: ix, jx, kx
-    integer :: i, j, k
-    ilo = huge(1);  ihi = 0
+    integer :: i, j, k, d, m(3), off(3), l(3), h(3), e(3)
+    m = (/ix,jx,kx/);  off = cart3d%coords*(m-2*ng) - ng
+    l = huge(1);  h = -huge(1)
     do k=1,kx; do j=1,jx; do i=1,ix
        if( solid(i,j,k) ) then
-          ilo = min( ilo, (/i,j,k/)-1 );  ihi = max( ihi, (/i,j,k/)+1 )
+          l = min( l, (/i,j,k/)+off );  h = max( h, (/i,j,k/)+off )
        endif
     enddo; enddo; enddo
-    active = any(solid)
-    ilo = max( ilo, 2 );  ihi = min( ihi, (/ix,jx,kx/)-1 )
+    call mpi_allreduce(mpi_in_place,l,3,mpi_integer,mpi_min,cart3d%comm)
+    call mpi_allreduce(mpi_in_place,h,3,mpi_integer,mpi_max,cart3d%comm)
+    if( any( l > h ) ) return
+    l = l-1-off;  h = h+1-off                    ! the body and one cell around it, local indices
+    b1 = max( l, ng+1 );  b2 = min( h, m-ng )
+    g1 = max( l-1, ng );  g2 = min( h+1, m-ng+1 )
+    active = all( b1 <= b2 )
+    if( any( g1 > g2 ) ) return                  ! nor does a neighbour need cells from here
+    do d=1,3
+       on(1,d) = l(d)-1 <= ng     .and. h(d)+1 >= ng+1
+       on(2,d) = h(d)+1 >= m(d)-ng+1 .and. l(d)-1 <= m(d)-ng
+    enddo
+    allocate( w(ix,jx,kx,3), Y0(ix,jx,kx,3), Y1(ix,jx,kx,3), Y2(ix,jx,kx,3), R(ix,jx,kx,3), Ep(ix,jx,kx), Eq(ix,jx,kx) )
+    w = 0.d0
+    do d=1,3                                     ! eta/eta_body on the high face of a cell
+       e = 0;  e(d) = 1
+       do k=1,kx-e(3); do j=1,jx-e(2); do i=1,ix-e(1)
+          w(i,j,k,d) = 0.5d0*count( (/ solid(i,j,k), solid(i+e(1),j+e(2),k+e(3)) /) )
+       enddo; enddo; enddo
+    enddo
   end subroutine diffusion_init
 
+  ! The ghost cells of U are out of date afterwards; those of B need not be valid before.
   subroutine diffuse(U,eta,dt,dx,ix,jx,kx)
     integer, intent(in) :: ix, jx, kx
     real(8), intent(inout) :: U(ix,jx,kx,var1)
     real(8), intent(in) :: eta, dt, dx
-    real(8), allocatable, save :: Y0(:,:,:,:), Y1(:,:,:,:), Y2(:,:,:,:), R(:,:,:,:)
-    real(8) :: dt_expl, w1, mu, nu
-    integer :: s, m
+    real(8) :: dt_expl, w1, mu, nu, c
+    integer :: s, m, i, j, k, v
 
     if( eta <= 0.d0 ) return
-    if( .not. allocated(Y1) ) allocate( Y0(ix,jx,kx,3), Y1(ix,jx,kx,3), Y2(ix,jx,kx,3), R(ix,jx,kx,3) )
-
     ! largest eigenvalue of the operator: 8 eta/dx^2
     dt_expl = 0.25d0*dx**2/eta
     s = max( 1, ceiling( 0.5d0*( sqrt( 1.d0 + 8.d0*dt/dt_expl ) - 1.d0 ) ) )
     stages = s
+    if( .not. allocated(w) ) return
     w1 = 2.d0 / dble( s*s + s )
 
-    Y0 = U(:,:,:,bx:bz)
-    Y2 = Y0
-    call curl_eta_curl(Y0,R,eta,dx,ix,jx,kx)
-    Y1 = Y0 + w1*dt*R
-    call exchange_vector(Y1,ix,jx,kx)
+    do v=1,3; do k=g1(3),g2(3); do j=g1(2),g2(2); do i=g1(1),g2(1)
+       Y0(i,j,k,v) = U(i,j,k,bx-1+v)
+    enddo; enddo; enddo; enddo
+    call ghosts(Y0)
+    do v=1,3; do k=g1(3),g2(3); do j=g1(2),g2(2); do i=g1(1),g2(1)
+       Y2(i,j,k,v) = Y0(i,j,k,v)
+    enddo; enddo; enddo; enddo
+    c = w1*dt*eta/dx**2
+    call curl_curl(Y0)
+    do v=1,3; do k=b1(3),b2(3); do j=b1(2),b2(2); do i=b1(1),b2(1)
+       Y1(i,j,k,v) = Y0(i,j,k,v) + c*R(i,j,k,v)
+    enddo; enddo; enddo; enddo
+    call ghosts(Y1)
     do m=2,s
        mu = dble(2*m-1)/dble(m);  nu = dble(1-m)/dble(m)
-       call curl_eta_curl(Y1,R,eta,dx,ix,jx,kx)
-       Y2 = mu*Y1 + nu*Y2 + mu*w1*dt*R
-       call exchange_vector(Y2,ix,jx,kx)
+       call curl_curl(Y1)
+       do v=1,3; do k=b1(3),b2(3); do j=b1(2),b2(2); do i=b1(1),b2(1)
+          Y2(i,j,k,v) = mu*Y1(i,j,k,v) + nu*Y2(i,j,k,v) + mu*c*R(i,j,k,v)
+       enddo; enddo; enddo; enddo
+       call ghosts(Y2)
        call swap(Y1,Y2)
     enddo
 
-    U(:,:,:,en) = U(:,:,:,en) + 0.5d0*( sum(Y1**2,4) - sum(Y0**2,4) )
-    U(:,:,:,bx:bz) = Y1
+    do k=b1(3),b2(3); do j=b1(2),b2(2)
+       do i=b1(1),b2(1)
+          U(i,j,k,en) = U(i,j,k,en) + 0.5d0*( Y1(i,j,k,1)**2 + Y1(i,j,k,2)**2 + Y1(i,j,k,3)**2 &
+                                            - Y0(i,j,k,1)**2 - Y0(i,j,k,2)**2 - Y0(i,j,k,3)**2 )
+       enddo
+       do v=1,3
+          U(b1(1):b2(1),j,k,bx-1+v) = Y1(b1(1):b2(1),j,k,v)
+       enddo
+    enddo; enddo
+
   contains
+
     subroutine swap(a,b)
       real(8), allocatable, intent(inout) :: a(:,:,:,:), b(:,:,:,:)
       real(8), allocatable :: t(:,:,:,:)
       call move_alloc(a,t); call move_alloc(b,a); call move_alloc(t,b)
     end subroutine swap
+
+    subroutine ghosts(B)
+      real(8), intent(inout) :: B(ix,jx,kx,3)
+      integer :: d
+      do d=1,3
+         call exchange(B,ix,jx,kx,3,d,1,g1,g2,on(:,d))
+      enddo
+    end subroutine ghosts
+
+    ! R = -dx^2 curl( w curl B ) from the tangential electric field on cell faces.
+    subroutine curl_curl(B)
+      real(8), intent(in) :: B(ix,jx,kx,3)
+      integer :: i, j, k, d, p, q, e1, e2, e3, a1, a2, a3, c1, c2, c3
+      real(8) :: h
+      if( .not. active ) return
+      do k=b1(3),b2(3); do j=b1(2),b2(2)
+         R(b1(1):b2(1),j,k,:) = 0.d0
+      enddo; enddo
+      do d=1,3
+         ! (d,p,q) is a cyclic permutation of (x,y,z)
+         p = mod(d,3)+1;  q = mod(d+1,3)+1
+         e1 = merge(1,0,d==1);  e2 = merge(1,0,d==2);  e3 = merge(1,0,d==3)
+         a1 = merge(1,0,p==1);  a2 = merge(1,0,p==2);  a3 = merge(1,0,p==3)
+         c1 = merge(1,0,q==1);  c2 = merge(1,0,q==2);  c3 = merge(1,0,q==3)
+         ! E_p = eta (d_q B_d - d_d B_q),  E_q = eta (d_d B_p - d_p B_d)
+         do k=b1(3)-e3,b2(3); do j=b1(2)-e2,b2(2)
+!$omp simd private(h)
+            do i=b1(1)-e1,b2(1)
+               h = w(i,j,k,d)
+               Ep(i,j,k) = h*( 0.25d0*( B(i+c1,j+c2,k+c3,d)          - B(i-c1,j-c2,k-c3,d) &
+                                      + B(i+e1+c1,j+e2+c2,k+e3+c3,d) - B(i+e1-c1,j+e2-c2,k+e3-c3,d) ) &
+                             - ( B(i+e1,j+e2,k+e3,q) - B(i,j,k,q) ) )
+               Eq(i,j,k) = h*( ( B(i+e1,j+e2,k+e3,p) - B(i,j,k,p) ) &
+                             - 0.25d0*( B(i+a1,j+a2,k+a3,d)          - B(i-a1,j-a2,k-a3,d) &
+                                      + B(i+e1+a1,j+e2+a2,k+e3+a3,d) - B(i+e1-a1,j+e2-a2,k+e3-a3,d) ) )
+            enddo
+         enddo; enddo
+         ! dB_p/dt = + d_d E_q,  dB_q/dt = - d_d E_p
+         do k=b1(3),b2(3); do j=b1(2),b2(2)
+!$omp simd
+            do i=b1(1),b2(1)
+               R(i,j,k,p) = R(i,j,k,p) + Eq(i,j,k) - Eq(i-e1,j-e2,k-e3)
+               R(i,j,k,q) = R(i,j,k,q) - Ep(i,j,k) + Ep(i-e1,j-e2,k-e3)
+            enddo
+         enddo; enddo
+      enddo
+    end subroutine curl_curl
+
   end subroutine diffuse
-
-  ! R = -curl( eta curl B ) from the tangential electric field on cell faces.
-  subroutine curl_eta_curl(B,R,eta,dx,ix,jx,kx)
-    integer, intent(in) :: ix, jx, kx
-    real(8), intent(in)  :: B(ix,jx,kx,3), eta, dx
-    real(8), intent(out) :: R(ix,jx,kx,3)
-    integer :: i, j, k, d, p, q, e(3), a(3), c(3), l(3)
-    real(8) :: h, Ep, Eq, f
-
-    R = 0.d0
-    if( .not. active ) return
-    f = eta / dx**2
-    do d=1,3
-       ! (d,p,q) is a cyclic permutation of (x,y,z)
-       p = mod(d,3)+1;  q = mod(d+1,3)+1
-       e = 0; e(d) = 1;  a = 0; a(p) = 1;  c = 0; c(q) = 1
-       l = ilo - e
-       do k=l(3),ihi(3); do j=l(2),ihi(2); do i=l(1),ihi(1)
-          h = 0.5d0*f*( count( (/ solid(i,j,k), solid(i+e(1),j+e(2),k+e(3)) /) ) )
-          if( h == 0.d0 ) cycle
-          ! E_p = eta (d_q B_d - d_d B_q),  E_q = eta (d_d B_p - d_p B_d)
-          Ep = h*( 0.25d0*( B(i+c(1),j+c(2),k+c(3),d)           - B(i-c(1),j-c(2),k-c(3),d) &
-                          + B(i+e(1)+c(1),j+e(2)+c(2),k+e(3)+c(3),d) - B(i+e(1)-c(1),j+e(2)-c(2),k+e(3)-c(3),d) ) &
-                 - ( B(i+e(1),j+e(2),k+e(3),q) - B(i,j,k,q) ) )
-          Eq = h*( ( B(i+e(1),j+e(2),k+e(3),p) - B(i,j,k,p) ) &
-                 - 0.25d0*( B(i+a(1),j+a(2),k+a(3),d)           - B(i-a(1),j-a(2),k-a(3),d) &
-                          + B(i+e(1)+a(1),j+e(2)+a(2),k+e(3)+a(3),d) - B(i+e(1)-a(1),j+e(2)-a(2),k+e(3)-a(3),d) ) )
-          ! dB_p/dt = + d_d E_q,  dB_q/dt = - d_d E_p
-          R(i,j,k,p) = R(i,j,k,p) + Eq
-          R(i,j,k,q) = R(i,j,k,q) - Ep
-          R(i+e(1),j+e(2),k+e(3),p) = R(i+e(1),j+e(2),k+e(3),p) - Eq
-          R(i+e(1),j+e(2),k+e(3),q) = R(i+e(1),j+e(2),k+e(3),q) + Ep
-       enddo; enddo; enddo
-    enddo
-  end subroutine curl_eta_curl
 
 end module diffusion

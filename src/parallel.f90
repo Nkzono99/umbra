@@ -1,642 +1,104 @@
-! Modified for UMBRA (2026-12-23): halo types span all four array dimensions (they
-! described only the first variable), mpi_init/mpi_finalize moved to the caller.
-! Origin: OpenMHD 3D_basic/parallel.f90, 5ac10be.
+!-----------------------------------------------------------------------
+!  Ranks on a Cartesian grid and the exchange of ghost cells.
+!  The rank grid follows OpenMHD (S. Zenitani, 3D_basic/parallel.f90, 5ac10be).
+!-----------------------------------------------------------------------
 module parallel
   use mpi_f08
-  use umbra_param, only : var1
+  use umbra_param, only : ng
   implicit none
-
-  ! 3-D domain
   integer, parameter :: ndims = 3
 
-  ! topology
   type :: mycoords
      type(mpi_comm) :: comm
-     integer :: sizes(ndims)
-     integer :: coords(ndims)
+     integer :: sizes(ndims), coords(ndims)
      logical :: periods(ndims)
   end type mycoords
   type(mycoords) :: cart3d
-
-  ! rank info
-  type :: myranks
-     integer :: size = 0
-     integer :: myrank
-     integer :: north, east, south, west, up, down
-  end type myranks
-
-  type(myranks) :: ranks         ! global communication
-  type(myranks) :: ranks_local   ! intra-node communication
-  type(mpi_comm), private :: comm_local ! intra-node communication
-
-  type(mpi_datatype), private :: type_w1,type_w2,type_e1,type_e2
-  type(mpi_datatype), private :: type_s1,type_s2,type_n1,type_n2
-  type(mpi_datatype), private :: type_d1,type_d2,type_u1,type_u2
-
-  ! ----- MPI-3 shared memory communication ------------------------
-  logical, parameter, private :: use_shm = .false.  ! MPI communication
-! logical, parameter, private :: use_shm = .true.   ! MPI-3 SHM model
-
-  ! Please do not edit here
-  integer, private :: mpi_mode(ndims) = (/1, 1, 1/)  ! 0: no MPI, 1: MPI-1, 3: MPI-3
-  type(mpi_win), private :: mwin1, mwin2, mwin3
-  real(8), private, dimension(:,:,:,:), pointer, contiguous :: fptr1 => null()
-  real(8), private, dimension(:,:,:,:), pointer, contiguous :: fwest => null()
-  real(8), private, dimension(:,:,:,:), pointer, contiguous :: feast => null()
-  real(8), private, dimension(:,:,:,:), pointer, contiguous :: fptr2  => null()
-  real(8), private, dimension(:,:,:,:), pointer, contiguous :: fsouth => null()
-  real(8), private, dimension(:,:,:,:), pointer, contiguous :: fnorth => null()
-  real(8), private, dimension(:,:,:,:), pointer, contiguous :: fptr3  => null()
-  real(8), private, dimension(:,:,:,:), pointer, contiguous :: fdown => null()
-  real(8), private, dimension(:,:,:,:), pointer, contiguous :: fup => null()
-  ! ----- MPI-3 shared memory communication ------------------------
+  integer :: myrank = 0
+  integer :: nbr(2,ndims)          ! ranks on the low and the high side of each direction
 
 contains
 
-  subroutine parallel_init(my_sizes,my_periods,ix,jx,kx)
-    use, intrinsic :: iso_c_binding, only : c_f_pointer, c_ptr
-    integer, intent(in) :: my_sizes(ndims)
-    logical, intent(in) :: my_periods(ndims)
-    integer, intent(in) :: ix, jx, kx
-    integer :: i
-    integer :: tmpA(6), tmpB(6)
-    type(mpi_group) :: group_world, group_local
-    integer :: mdisp, merrcode
-    integer :: sizes(ndims+1), halo_sizes(ndims+1)
-    integer(kind=mpi_address_kind) :: msize
-    type(c_ptr) :: baseptr1, baseptr2, baseptr3
-
-    cart3d%sizes(:) = my_sizes(:)
-    cart3d%coords(:)  = 0
-    cart3d%periods(:) = my_periods(:)
-
-    ! After this, one should use cart3d%comm instead of mpi_comm_world
-    call mpi_cart_create(mpi_comm_world, ndims, cart3d%sizes, cart3d%periods, .true., cart3d%comm)
-    call mpi_comm_size (cart3d%comm, ranks%size)
-    call mpi_comm_rank (cart3d%comm, ranks%myrank)
-    call mpi_cart_shift(cart3d%comm, 0, 1, ranks%west, ranks%east)
-    call mpi_cart_shift(cart3d%comm, 1, 1, ranks%south,ranks%north)
-    call mpi_cart_shift(cart3d%comm, 2, 1, ranks%down, ranks%up)
-    call mpi_cart_coords(cart3d%comm, ranks%myrank, 3, cart3d%coords)
-
-    if( ranks%size /= my_sizes(1)*my_sizes(2)*my_sizes(3) ) then
-       if( ranks%myrank == 0 ) then
-          write(6,*) 'MPI process numbers mismatch.'
-       endif
-       merrcode = -1
-       call mpi_abort(cart3d%comm, merrcode)
-    endif
-
-    ! MPI mode
-    ! No MPI transport in the case of 1
-    if( cart3d%sizes(1) == 1 )  mpi_mode(1) = 0
-    if( cart3d%sizes(2) == 1 )  mpi_mode(2) = 0
-    if( cart3d%sizes(3) == 1 )  mpi_mode(3) = 0
-
-    ! Halo datatypes
-    sizes = (/ix,jx,kx,var1/)
-    halo_sizes = (/1,jx,kx,var1/)
-    call mpi_type_create_subarray(4,sizes,halo_sizes,(/0,0,0,0/),mpi_order_fortran,mpi_real8,type_w1)
-    call mpi_type_create_subarray(4,sizes,halo_sizes,(/1,0,0,0/),mpi_order_fortran,mpi_real8,type_w2)
-    call mpi_type_create_subarray(4,sizes,halo_sizes,(/ix-2,0,0,0/),mpi_order_fortran,mpi_real8,type_e2)
-    call mpi_type_create_subarray(4,sizes,halo_sizes,(/ix-1,0,0,0/),mpi_order_fortran,mpi_real8,type_e1)
-    call mpi_type_commit(type_w1)
-    call mpi_type_commit(type_w2)
-    call mpi_type_commit(type_e2)
-    call mpi_type_commit(type_e1)
-    halo_sizes = (/ix,1,kx,var1/)
-    call mpi_type_create_subarray(4,sizes,halo_sizes,(/0,0,0,0/),mpi_order_fortran,mpi_real8,type_s1)
-    call mpi_type_create_subarray(4,sizes,halo_sizes,(/0,1,0,0/),mpi_order_fortran,mpi_real8,type_s2)
-    call mpi_type_create_subarray(4,sizes,halo_sizes,(/0,jx-2,0,0/),mpi_order_fortran,mpi_real8,type_n2)
-    call mpi_type_create_subarray(4,sizes,halo_sizes,(/0,jx-1,0,0/),mpi_order_fortran,mpi_real8,type_n1)
-    call mpi_type_commit(type_s1)
-    call mpi_type_commit(type_s2)
-    call mpi_type_commit(type_n2)
-    call mpi_type_commit(type_n1)
-    halo_sizes = (/ix,jx,1,var1/)
-    call mpi_type_create_subarray(4,sizes,halo_sizes,(/0,0,0,0/),mpi_order_fortran,mpi_real8,type_d1)
-    call mpi_type_create_subarray(4,sizes,halo_sizes,(/0,0,1,0/),mpi_order_fortran,mpi_real8,type_d2)
-    call mpi_type_create_subarray(4,sizes,halo_sizes,(/0,0,kx-2,0/),mpi_order_fortran,mpi_real8,type_u2)
-    call mpi_type_create_subarray(4,sizes,halo_sizes,(/0,0,kx-1,0/),mpi_order_fortran,mpi_real8,type_u1)
-    call mpi_type_commit(type_d1)
-    call mpi_type_commit(type_d2)
-    call mpi_type_commit(type_u2)
-    call mpi_type_commit(type_u1)
-
-    ! ----- MPI-3 shared memory communication ------------------------
-    if( use_shm ) then
-       ! node-local mapping
-       tmpA = (/ranks%north, ranks%east, ranks%south, ranks%west, ranks%up, ranks%down/)
-       call mpi_comm_split_type(cart3d%comm, mpi_comm_type_shared, 0, mpi_info_null, comm_local)
-       call mpi_comm_group(cart3d%comm, group_world)
-       call mpi_comm_group(comm_local,  group_local)
-       call mpi_group_translate_ranks(group_world, 6, tmpA, group_local, tmpB)
-       call mpi_comm_size(comm_local, ranks_local%size)
-       call mpi_comm_rank(comm_local, ranks_local%myrank)
-       do i=1,6
-          if( tmpB(i) == mpi_proc_null )  tmpB(i) = mpi_undefined
-       enddo
-       ranks_local%north = tmpB(1) ;   ranks_local%east = tmpB(2)
-       ranks_local%south = tmpB(3) ;   ranks_local%west = tmpB(4)
-       ranks_local%up    = tmpB(5) ;   ranks_local%down = tmpB(6)
-
-       ! preparing shared memories for west <--> east communication
-       if(( ranks_local%size > 1 ).and.( mpi_mode(1) == 1 )) then
-
-          ! NOTE: This value should be shared in the local node, because
-          ! the local mpi_barrier is critical in the communication part.
-          mpi_mode(1) = 3
-
-          if(( ranks_local%west /= mpi_undefined ).or.( ranks_local%east /= mpi_undefined )) then
-             msize = 2*8*jx*kx*var1
-             mdisp = 0
-             call mpi_win_allocate_shared(msize,8,mpi_info_null,comm_local,baseptr1,mwin1)
-             call c_f_pointer(baseptr1,fptr1,(/jx,kx,var1,2/))
-             if( ranks_local%west /= mpi_undefined ) then
-                call mpi_win_shared_query(mwin1,ranks_local%west,msize,mdisp,baseptr1)
-                call c_f_pointer(baseptr1,fwest,(/jx,kx,var1,2/))
-             endif
-             if( ranks_local%east /= mpi_undefined ) then
-                call mpi_win_shared_query(mwin1,ranks_local%east,msize,mdisp,baseptr1)
-                call c_f_pointer(baseptr1,feast,(/jx,kx,var1,2/))
-             endif
-          else
-             ! dummy pointer
-             msize = 0
-             call mpi_win_allocate_shared(msize,8,mpi_info_null,comm_local,baseptr1,mwin1)
-          endif
-
-       endif
-
-       ! preparing shared memories for south <--> north communication
-       if(( ranks_local%size > 1 ).and.( mpi_mode(2) == 1 )) then
-
-          ! NOTE: This value should be shared in the local node, because
-          ! the local mpi_barrier is critical in the communication part.
-          mpi_mode(2) = 3
-
-          if(( ranks_local%north /= mpi_undefined ).or.( ranks_local%south /= mpi_undefined )) then
-             msize = 2*8*ix*kx*var1
-             mdisp = 0
-             call mpi_win_allocate_shared(msize,8,mpi_info_null,comm_local,baseptr2,mwin2)
-             call c_f_pointer(baseptr2,fptr2,(/ix,kx,var1,2/))
-             if( ranks_local%south /= mpi_undefined ) then
-                call mpi_win_shared_query(mwin2,ranks_local%south,msize,mdisp,baseptr2)
-                call c_f_pointer(baseptr2,fsouth,(/ix,kx,var1,2/))
-             endif
-             if( ranks_local%north /= mpi_undefined ) then
-                call mpi_win_shared_query(mwin2,ranks_local%north,msize,mdisp,baseptr2)
-                call c_f_pointer(baseptr2,fnorth,(/ix,kx,var1,2/))
-             endif
-          else
-             ! dummy pointer
-             msize = 0
-             call mpi_win_allocate_shared(msize,8,mpi_info_null,comm_local,baseptr2,mwin2)
-          endif
-
-       endif
-       
-       ! preparing shared memories for downstairs <--> upstairs communication
-       if(( ranks_local%size > 1 ).and.( mpi_mode(3) == 1 )) then
-
-          ! NOTE: This value should be shared in the local node, because
-          ! the local mpi_barrier is critical in the communication part.
-          mpi_mode(3) = 3
-
-          if(( ranks_local%down /= mpi_undefined ).or.( ranks_local%up /= mpi_undefined )) then
-             msize = 2*8*ix*jx*var1
-             mdisp = 0
-             call mpi_win_allocate_shared(msize,8,mpi_info_null,comm_local,baseptr3,mwin3)
-             call c_f_pointer(baseptr3,fptr3,(/ix,jx,var1,2/))
-             if( ranks_local%down /= mpi_undefined ) then
-                call mpi_win_shared_query(mwin3,ranks_local%down,msize,mdisp,baseptr3)
-                call c_f_pointer(baseptr3,fdown,(/ix,jx,var1,2/))
-             endif
-             if( ranks_local%up /= mpi_undefined ) then
-                call mpi_win_shared_query(mwin3,ranks_local%up,msize,mdisp,baseptr3)
-                call c_f_pointer(baseptr3,fup,(/ix,jx,var1,2/))
-             endif
-          else
-             ! dummy pointer
-             msize = 0
-             call mpi_win_allocate_shared(msize,8,mpi_info_null,comm_local,baseptr3,mwin3)
-          endif
-
-       endif
-    endif
-    ! ----- MPI-3 shared memory communication ------------------------
-
-    return
+  subroutine parallel_init(sizes,periods)
+    integer, intent(in) :: sizes(ndims)
+    logical, intent(in) :: periods(ndims)
+    integer :: d
+    cart3d%sizes = sizes;  cart3d%periods = periods
+    call mpi_cart_create(mpi_comm_world, ndims, sizes, periods, .true., cart3d%comm)
+    call mpi_comm_rank(cart3d%comm, myrank)
+    call mpi_cart_coords(cart3d%comm, myrank, ndims, cart3d%coords)
+    do d=1,ndims
+       call mpi_cart_shift(cart3d%comm, d-1, 1, nbr(1,d), nbr(2,d))
+    enddo
   end subroutine parallel_init
 
-
-  subroutine parallel_finalize
-
-    if( mpi_mode(1) == 3 )  call mpi_win_free(mwin1)
-    if( mpi_mode(2) == 3 )  call mpi_win_free(mwin2)
-    if( mpi_mode(3) == 3 )  call mpi_win_free(mwin3)
-    call mpi_type_free(type_w1)
-    call mpi_type_free(type_w2)
-    call mpi_type_free(type_e1)
-    call mpi_type_free(type_e2)
-    call mpi_type_free(type_s1)
-    call mpi_type_free(type_s2)
-    call mpi_type_free(type_n1)
-    call mpi_type_free(type_n2)
-    call mpi_type_free(type_d1)
-    call mpi_type_free(type_d2)
-    call mpi_type_free(type_u1)
-    call mpi_type_free(type_u2)
-  
-  end subroutine parallel_finalize
-
-
-  subroutine parallel_exchange(U,ix,jx,kx,dir)
-    integer, intent(in) :: ix, jx, kx
-    real(8), intent(inout) :: U(ix,jx,kx,var1)
-    ! direction [input]: 1 (X), 2 (Y), 3 (Z)
-    integer, intent(in)  :: dir
-!----------------------------------------------------------------------
-    type(mpi_request) :: mreq1(2), mreq2(2)
-!----------------------------------------------------------------------
-
-    select case(dir)
-    case(1)  ! west <--> east
-
-       ! MPI mode switch
-       select case(mpi_mode(1))
-       case(0)  ! no MPI
-
-          ! periodic
-          if( ranks%west /= mpi_proc_null ) then
-             U(1,:,:,:)  = U(ix-1,:,:,:)
-             U(ix,:,:,:) = U(2,:,:,:)
-          endif
-
-       case(1)  ! MPI-1
-
-          ! nonblocking communication (mreq1)
-          call mpi_irecv(U,1,type_e1,ranks%east,0,cart3d%comm,mreq1(1))
-          call mpi_isend(U,1,type_w2,ranks%west,0,cart3d%comm,mreq1(2))
-          ! nonblocking communication (mreq2)
-          call mpi_irecv(U,1,type_w1,ranks%west,1,cart3d%comm,mreq2(1))
-          call mpi_isend(U,1,type_e2,ranks%east,1,cart3d%comm,mreq2(2))
-
-          call mpi_waitall(2,mreq1,mpi_statuses_ignore)
-          call mpi_waitall(2,mreq2,mpi_statuses_ignore)
-
-       case(3)  ! MPI-3
-
-          call mpi_win_lock_all(0,mwin1)
-          if( ranks_local%west /= mpi_undefined ) then
-             fwest(:,:,:,2) = U(2,:,:,:)
-          else
-             call mpi_irecv(U,1,type_w1,ranks%west,1,cart3d%comm,mreq1(1))
-             call mpi_isend(U,1,type_w2,ranks%west,0,cart3d%comm,mreq1(2))
-          endif
-          if( ranks_local%east /= mpi_undefined ) then
-             feast(:,:,:,1) = U(ix-1,:,:,:)
-          else
-             call mpi_irecv(U,1,type_e1,ranks%east,0,cart3d%comm,mreq2(1))
-             call mpi_isend(U,1,type_e2,ranks%east,1,cart3d%comm,mreq2(2))
-          endif
-
-          ! local sync & barrier
-          call mpi_win_sync(mwin1)
-          call mpi_win_unlock_all(mwin1)
-          call mpi_barrier(comm_local)
-
-          if( ranks_local%west /= mpi_undefined ) then
-             U(1,:,:,:) = fptr1(:,:,:,1)
-          else
-             call mpi_waitall(2,mreq1,mpi_statuses_ignore)
-          endif
-          if( ranks_local%east /= mpi_undefined ) then
-             U(ix,:,:,:) = fptr1(:,:,:,2)
-          else
-             call mpi_waitall(2,mreq2,mpi_statuses_ignore)
-          endif
-
-       end select
-       ! MPI mode switch
-
-    !----------------------------------------------------------
-    case(2)  ! south <--> north
-
-       ! MPI mode switch
-       select case(mpi_mode(2))
-       case(0)  ! no MPI
-
-          ! periodic
-          if( ranks%south /= mpi_proc_null ) then
-             U(:,jx,:,:) = U(:,   2,:,:)
-             U(:, 1,:,:) = U(:,jx-1,:,:)
-          endif
-
-       case(1)  ! MPI-1
-
-          ! nonblocking communication (mreq1)
-          call mpi_irecv(U,1,type_n1,ranks%north,0,cart3d%comm,mreq1(1))
-          call mpi_isend(U,1,type_s2,ranks%south,0,cart3d%comm,mreq1(2))
-          ! nonblocking communication (mreq2)
-          call mpi_irecv(U,1,type_s1,ranks%south,1,cart3d%comm,mreq2(1))
-          call mpi_isend(U,1,type_n2,ranks%north,1,cart3d%comm,mreq2(2))
-
-          call mpi_waitall(2,mreq1,mpi_statuses_ignore)
-          call mpi_waitall(2,mreq2,mpi_statuses_ignore)
-
-       case(3)  ! MPI-3
-
-          call mpi_win_lock_all(0,mwin2)
-          if( ranks_local%south /= mpi_undefined ) then
-             fsouth(:,:,:,2) = U(:,2,:,:)
-          else
-             call mpi_irecv(U,1,type_s1,ranks%south,1,cart3d%comm,mreq1(1))
-             call mpi_isend(U,1,type_s2,ranks%south,0,cart3d%comm,mreq1(2))
-          endif
-          if( ranks_local%north /= mpi_undefined ) then
-             fnorth(:,:,:,1) = U(:,jx-1,:,:)
-          else
-             call mpi_irecv(U,1,type_n1,ranks%north,0,cart3d%comm,mreq2(1))
-             call mpi_isend(U,1,type_n2,ranks%north,1,cart3d%comm,mreq2(2))
-          endif
-
-          ! local sync & barrier
-          call mpi_win_sync(mwin2)
-          call mpi_win_unlock_all(mwin2)
-          call mpi_barrier(comm_local)
-
-          if( ranks_local%south /= mpi_undefined ) then
-             U(:,1,:,:) = fptr2(:,:,:,1)
-          else
-             call mpi_waitall(2,mreq1,mpi_statuses_ignore)
-          endif
-          if( ranks_local%north /= mpi_undefined ) then
-             U(:,jx,:,:) = fptr2(:,:,:,2)
-          else
-             call mpi_waitall(2,mreq2,mpi_statuses_ignore)
-          endif
-
-       end select
-       ! MPI mode switch
-
-    !----------------------------------------------------------
-    case(3)  ! downstairs <--> upstairs
-
-       ! MPI mode switch
-       select case(mpi_mode(3))
-       case(0)  ! no MPI
-
-          ! periodic
-          if( ranks%down /= mpi_proc_null ) then
-             U(:,:,kx,:) = U(:,:,2,:)
-             U(:,:,1,:)  = U(:,:,kx-1,:)
-          endif
-
-       case(1)  ! MPI-1
-
-          ! nonblocking communication (mreq1)
-          call mpi_irecv(U,1,type_u1,ranks%up,0,cart3d%comm,mreq1(1))
-          call mpi_isend(U,1,type_d2,ranks%down,0,cart3d%comm,mreq1(2))
-          ! nonblocking communication (mreq2)
-          call mpi_irecv(U,1,type_d1,ranks%down,1,cart3d%comm,mreq2(1))
-          call mpi_isend(U,1,type_u2,ranks%up,1,cart3d%comm,mreq2(2))
-
-          call mpi_waitall(2,mreq1,mpi_statuses_ignore)
-          call mpi_waitall(2,mreq2,mpi_statuses_ignore)
-
-       case(3)  ! MPI-3
-
-          call mpi_win_lock_all(0,mwin3)
-          if( ranks_local%down /= mpi_undefined ) then
-             fdown(:,:,:,2) = U(:,:,2,:)
-          else
-             call mpi_irecv(U,1,type_d1,ranks%down,1,cart3d%comm,mreq1(1))
-             call mpi_isend(U,1,type_d2,ranks%down,0,cart3d%comm,mreq1(2))
-          endif
-          if( ranks_local%up /= mpi_undefined ) then
-             fup(:,:,:,1) = U(:,:,kx-1,:)
-          else
-             call mpi_irecv(U,1,type_u1,ranks%up,0,cart3d%comm,mreq2(1))
-             call mpi_isend(U,1,type_u2,ranks%up,1,cart3d%comm,mreq2(2))
-          endif
-
-          ! local sync & barrier
-          call mpi_win_sync(mwin3)
-          call mpi_win_unlock_all(mwin3)
-          call mpi_barrier(comm_local)
-
-          if( ranks_local%down /= mpi_undefined ) then
-             U(:,:,1,:) = fptr3(:,:,:,1)
-          else
-             call mpi_waitall(2,mreq1,mpi_statuses_ignore)
-          endif
-          if( ranks_local%up /= mpi_undefined ) then
-             U(:,:,kx,:) = fptr3(:,:,:,2)
-          else
-             call mpi_waitall(2,mreq2,mpi_statuses_ignore)
-          endif
-
-       end select
-       ! MPI mode switch
-   
-    end select
-
-  end subroutine parallel_exchange
-
-
-  subroutine parallel_exchange2(VL,VR,ix,jx,kx,dir)
-    integer, intent(in) :: ix, jx, kx
-    real(8), intent(inout) :: VL(ix,jx,kx,var1)  ! left values (VL)
-    real(8), intent(inout) :: VR(ix,jx,kx,var1)  ! right values (VR)
-    ! direction [input]: 1 (X), 2 (Y), 3 (Z)
-    integer, intent(in)  :: dir
-!----------------------------------------------------------------------
-    type(mpi_request) :: mreq1(2), mreq2(2)
-!----------------------------------------------------------------------
-
-    select case(dir)
-    case(1)  ! west <--> east
-
-       ! MPI mode switch
-       select case(mpi_mode(1))
-       case(0)  ! no MPI
-
-          ! periodic
-          if( ranks%west /= mpi_proc_null ) then
-             VR(ix-1,:,:,:) = VR(1,:,:,:)
-             VL(1,:,:,:)    = VL(ix-1,:,:,:)
-          endif
-
-       case(1)  ! MPI-1
-
-          ! nonblocking communication (mreq1)
-          call mpi_irecv(VR,1,type_e2,ranks%east,0,cart3d%comm,mreq1(1))
-          call mpi_isend(VR,1,type_w1,ranks%west,0,cart3d%comm,mreq1(2))
-          ! nonblocking communication (mreq2)
-          call mpi_irecv(VL,1,type_w1,ranks%west,1,cart3d%comm,mreq2(1))
-          call mpi_isend(VL,1,type_e2,ranks%east,1,cart3d%comm,mreq2(2))
-
-          call mpi_waitall(2,mreq1,mpi_statuses_ignore)
-          call mpi_waitall(2,mreq2,mpi_statuses_ignore)
-
-       case(3)  ! MPI-3
-
-          call mpi_win_lock_all(0,mwin1)
-          if( ranks_local%west /= mpi_undefined ) then
-             fwest(:,:,:,2) = VR(1,:,:,:)
-          else
-             call mpi_irecv(VL,1,type_w1,ranks%west,1,cart3d%comm,mreq1(1))
-             call mpi_isend(VR,1,type_w1,ranks%west,0,cart3d%comm,mreq1(2))
-          endif
-          if( ranks_local%east /= mpi_undefined ) then
-             feast(:,:,:,1) = VL(ix-1,:,:,:)
-          else
-             call mpi_irecv(VR,1,type_e2,ranks%east,0,cart3d%comm,mreq2(1))
-             call mpi_isend(VL,1,type_e2,ranks%east,1,cart3d%comm,mreq2(2))
-          endif
-
-          ! local sync & barrier
-          call mpi_win_sync(mwin1)
-          call mpi_win_unlock_all(mwin1)
-          call mpi_barrier(comm_local)
-
-          if( ranks_local%west /= mpi_undefined ) then
-             VL(1,:,:,:) = fptr1(:,:,:,1)
-          else
-             call mpi_waitall(2,mreq1,mpi_statuses_ignore)
-          endif
-          if( ranks_local%east /= mpi_undefined ) then
-             VR(ix-1,:,:,:) = fptr1(:,:,:,2)
-          else
-             call mpi_waitall(2,mreq2,mpi_statuses_ignore)
-          endif
-
-       end select
-       ! MPI mode switch
-
-    !----------------------------------------------------------
-    case(2)  ! south <--> north
-
-       ! MPI mode switch
-       select case(mpi_mode(2))
-       case(0)  ! no MPI
-
-          ! periodic
-          if( ranks%south /= mpi_proc_null ) then
-             VR(:,jx-1,:,:) = VR(:,1,:,:)
-             VL(:,   1,:,:) = VL(:,jx-1,:,:)
-          endif
-
-       case(1)  ! MPI-1
-
-          ! nonblocking communication (mreq1)
-          call mpi_irecv(VR,1,type_n2,ranks%north,0,cart3d%comm,mreq1(1))
-          call mpi_isend(VR,1,type_s1,ranks%south,0,cart3d%comm,mreq1(2))
-          ! nonblocking communication (mreq2)
-          call mpi_irecv(VL,1,type_s1,ranks%south,1,cart3d%comm,mreq2(1))
-          call mpi_isend(VL,1,type_n2,ranks%north,1,cart3d%comm,mreq2(2))
-
-          call mpi_waitall(2,mreq1,mpi_statuses_ignore)
-          call mpi_waitall(2,mreq2,mpi_statuses_ignore)
-
-       case(3)  ! MPI-3
-
-          call mpi_win_lock_all(0,mwin2)
-          if( ranks_local%south /= mpi_undefined ) then
-             fsouth(:,:,:,2) = VR(:,1,:,:)
-          else
-             call mpi_irecv(VL,1,type_s1,ranks%south,1,cart3d%comm,mreq1(1))
-             call mpi_isend(VR,1,type_s1,ranks%south,0,cart3d%comm,mreq1(2))
-          endif
-          if( ranks_local%north /= mpi_undefined ) then
-             fnorth(:,:,:,1) = VL(:,jx-1,:,:)
-          else
-             call mpi_irecv(VR,1,type_n2,ranks%north,0,cart3d%comm,mreq2(1))
-             call mpi_isend(VL,1,type_n2,ranks%north,1,cart3d%comm,mreq2(2))
-          endif
-
-          ! local sync & barrier
-          call mpi_win_sync(mwin2)
-          call mpi_win_unlock_all(mwin2)
-          call mpi_barrier(comm_local)
-
-          if( ranks_local%south /= mpi_undefined ) then
-             VL(:,1,:,:) = fptr2(:,:,:,1)
-          else
-             call mpi_waitall(2,mreq1,mpi_statuses_ignore)
-          endif
-          if( ranks_local%north /= mpi_undefined ) then
-             VR(:,jx-1,:,:) = fptr2(:,:,:,2)
-          else
-             call mpi_waitall(2,mreq2,mpi_statuses_ignore)
-          endif
-
-       end select
-       ! MPI mode switch
-
-    !----------------------------------------------------------
-    case(3)  ! downstairs <--> upstairs
-
-       ! MPI mode switch
-       select case(mpi_mode(3))
-       case(0)  ! no MPI
-
-          ! periodic
-          if( ranks%down /= mpi_proc_null ) then
-             VR(:,:,kx-1,:) = VR(:,:,   1,:)
-             VL(:,:,   1,:) = VL(:,:,kx-1,:)
-          endif
-
-       case(1)  ! MPI-1
-
-          ! nonblocking communication (mreq1)
-          call mpi_irecv(VR,1,type_u2,ranks%up,0,cart3d%comm,mreq1(1))
-          call mpi_isend(VR,1,type_d1,ranks%down,0,cart3d%comm,mreq1(2))
-          ! nonblocking communication (mreq2)
-          call mpi_irecv(VL,1,type_d1,ranks%down,1,cart3d%comm,mreq2(1))
-          call mpi_isend(VL,1,type_u2,ranks%up,1,cart3d%comm,mreq2(2))
-
-          call mpi_waitall(2,mreq1,mpi_statuses_ignore)
-          call mpi_waitall(2,mreq2,mpi_statuses_ignore)
-
-       case(3)  ! MPI-3
-
-          call mpi_win_lock_all(0,mwin3)
-          if( ranks_local%down /= mpi_undefined ) then
-             fdown(:,:,:,2) = VR(:,:,1,:)
-          else
-             call mpi_irecv(VL,1,type_d1,ranks%down,1,cart3d%comm,mreq1(1))
-             call mpi_isend(VR,1,type_d1,ranks%down,0,cart3d%comm,mreq1(2))
-          endif
-          if( ranks_local%up /= mpi_undefined ) then
-             fup(:,:,:,1) = VL(:,:,kx-1,:)
-          else
-             call mpi_irecv(VR,1,type_u2,ranks%up,0,cart3d%comm,mreq2(1))
-             call mpi_isend(VL,1,type_u2,ranks%up,1,cart3d%comm,mreq2(2))
-          endif
-
-          ! local sync & barrier
-          call mpi_win_sync(mwin3)
-          call mpi_win_unlock_all(mwin3)
-          call mpi_barrier(comm_local)
-
-          if( ranks_local%down /= mpi_undefined ) then
-             VL(:,:,1,:) = fptr3(:,:,:,1)
-          else
-             call mpi_waitall(2,mreq1,mpi_statuses_ignore)
-          endif
-          if( ranks_local%up /= mpi_undefined ) then
-             VR(:,:,kx-1,:) = fptr3(:,:,:,2)
-          else
-             call mpi_waitall(2,mreq2,mpi_statuses_ignore)
-          endif
-
-       end select
-       ! MPI mode switch
-   
-    end select
-
-  end subroutine parallel_exchange2
+  !---------------------------------------------------------------------
+  !  Fill w ghost layers of A(:,:,:,1:nv) on both sides of direction d from
+  !  the neighbours. l:h is the range of cells taken across the other two
+  !  directions, on(1:2) switches the low and the high side.
+  !---------------------------------------------------------------------
+  subroutine exchange(A,ix,jx,kx,nv,d,w,l,h,on)
+    integer, intent(in) :: ix, jx, kx, nv, d, w, l(3), h(3)
+    real(8), intent(inout) :: A(ix,jx,kx,nv)
+    logical, intent(in) :: on(2)
+    real(8), allocatable, save :: buf(:,:)        ! send low, send high, receive low, receive high
+    type(mpi_request) :: r(4)
+    integer :: s, c, m(3), a1(3), a2(3), ncell
+
+    m = (/ix,jx,kx/)
+    a1 = l;  a2 = h;  a1(d) = 1;  a2(d) = w
+    ncell = nv*product( a2-a1+1 )
+    if( ncell <= 0 .or. .not. any(on) ) return
+    if( allocated(buf) ) then
+       if( size(buf,1) < ncell ) deallocate(buf)
+    endif
+    if( .not. allocated(buf) ) allocate( buf(ncell,4) )
+
+    r = mpi_request_null
+    do s=1,2
+       if( on(s) ) call mpi_irecv(buf(1,2+s),ncell,mpi_real8,nbr(s,d),10+s,cart3d%comm,r(s))
+    enddo
+    do s=1,2
+       if( .not. on(s) ) cycle
+       if( nbr(s,d) /= mpi_proc_null ) then
+          a1(d) = merge( ng+1, m(d)-ng-w+1, s==1 );  a2(d) = a1(d)+w-1
+          call pack(buf(1,s))
+       endif
+       call mpi_isend(buf(1,s),ncell,mpi_real8,nbr(s,d),13-s,cart3d%comm,r(2+s))  ! arrives on the other side
+    enddo
+    call mpi_waitall(4,r,mpi_statuses_ignore)
+    do s=1,2
+       if( .not. on(s) .or. nbr(s,d) == mpi_proc_null ) cycle
+       a1(d) = merge( ng-w+1, m(d)-ng+1, s==1 );  a2(d) = a1(d)+w-1
+       call unpack(buf(1,2+s))
+    enddo
+
+  contains
+
+    subroutine pack(b)
+      real(8), intent(out) :: b(*)
+      integer :: i, j, k, v, n
+      n = a2(1)-a1(1)+1;  c = 0
+      do v=1,nv; do k=a1(3),a2(3); do j=a1(2),a2(2)
+         do i=1,n
+            b(c+i) = A(a1(1)-1+i,j,k,v)
+         enddo
+         c = c+n
+      enddo; enddo; enddo
+    end subroutine pack
+
+    subroutine unpack(b)
+      real(8), intent(in) :: b(*)
+      integer :: i, j, k, v, n
+      n = a2(1)-a1(1)+1;  c = 0
+      do v=1,nv; do k=a1(3),a2(3); do j=a1(2),a2(2)
+         do i=1,n
+            A(a1(1)-1+i,j,k,v) = b(c+i)
+         enddo
+         c = c+n
+      enddo; enddo; enddo
+    end subroutine unpack
+
+  end subroutine exchange
 
 end module parallel

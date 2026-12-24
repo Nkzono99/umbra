@@ -15,6 +15,7 @@ module umbra_param
   integer, parameter :: by = 7
   integer, parameter :: bz = 8
   integer, parameter :: ps = 9              ! GLM potential
+  integer, parameter :: ng = 2              ! ghost layers; interior cells are ng+1 : m-ng
 
   real(8), protected :: gamma     = 5.d0 / 3.d0
   real(8), protected :: rho_floor = 0.d0    ! 0: no floor, a non-positive value is an error

@@ -9,7 +9,7 @@
 module problems
   use umbra_param
   use config
-  use body_mod, only : solid, has_solid
+  use body_mod, only : solid, body_rows
   implicit none
   real(8), parameter, private :: pi = 4.d0*atan(1.d0)
 
@@ -60,7 +60,7 @@ contains
        U(i,j,k,ps)    = 0.d0
        U(i,j,k,en)    = 0.5d0*( r*dot_product(v,v) + dot_product(B,B) ) + (1.d0/(gamma-1.d0))*pg
     enddo; enddo; enddo
-    has_solid = any(solid)
+    call body_rows(jx,kx)
   end subroutine initial_state
 
   pure real(8) function loop_a(xx,yy,zz)

@@ -6,11 +6,11 @@ ifeq ($(origin FC),default)
 FC    := mpiifx
 endif
 ifdef GNU
-OPT   = -O3 -march=native -ffree-line-length-none
+OPT   = -O3 -march=native -fopenmp-simd -ffree-line-length-none
 DBG   = -O0 -g -fcheck=all -Wall -Wno-unused-dummy-argument -ffpe-trap=invalid,zero -ffree-line-length-none
 MODF  = -J
 else
-OPT   = -O3 -xHost -heap-arrays -fp-model precise
+OPT   = -O3 -xHost -qopt-zmm-usage=high -qopenmp-simd -heap-arrays -fp-model precise
 DBG   = -O0 -g -check all,nouninit -traceback -warn all,noexternals -fpe0 -heap-arrays
 MODF  = -module 
 endif
@@ -22,7 +22,7 @@ B      = build
 FFLAGS ?= $(OPT)
 endif
 
-SRC = param parallel config u2v set_dt limiter flux_solver rk glm_ss2 boundary body diffusion problems output umbra
+SRC = param parallel config u2v set_dt limiter flux_solver body sweep boundary diffusion problems output umbra
 OBJ = $(SRC:%=$(B)/%.o)
 
 $(B)/umbra: $(OBJ)
@@ -35,9 +35,10 @@ $(B):
 	mkdir -p $@
 
 # module dependencies
-$(B)/parallel.o $(B)/u2v.o $(B)/set_dt.o $(B)/flux_solver.o $(B)/rk.o $(B)/glm_ss2.o $(B)/body.o: $(B)/param.o
+$(B)/parallel.o $(B)/u2v.o $(B)/set_dt.o $(B)/flux_solver.o $(B)/body.o: $(B)/param.o
+$(B)/sweep.o: $(B)/param.o $(B)/limiter.o $(B)/flux_solver.o $(B)/body.o
 $(B)/boundary.o: $(B)/param.o $(B)/config.o $(B)/parallel.o
-$(B)/diffusion.o: $(B)/param.o $(B)/boundary.o $(B)/body.o
+$(B)/diffusion.o: $(B)/param.o $(B)/parallel.o $(B)/body.o
 $(B)/problems.o: $(B)/param.o $(B)/config.o $(B)/body.o
 $(B)/output.o: $(B)/param.o $(B)/parallel.o
 $(B)/umbra.o: $(filter-out $(B)/umbra.o,$(OBJ))
