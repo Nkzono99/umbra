@@ -79,7 +79,7 @@ program umbra
   do step=1,step_max+1
      call u2v(U,V,ix,jx,kx,nfloor,rho_added)
      call lap(c_prim)
-     if( t >= t_output ) then
+     if( dtout > 0.d0 .and. t >= t_output ) then   ! dtout = 0: no snapshots
         call write_snapshot(snapshot_name(n_output),ix,jx,kx,t,lo,dx,U,V)
         if( root ) write(6,'(a,i6,a,f12.5)') ' output ', n_output, '  t =', t
         n_output = n_output+1;  t_output = -dt0/3.d0 + n_output*dtout
@@ -165,14 +165,16 @@ contains
     clock(c) = clock(c) + now-clock0;  clock0 = now
   end subroutine lap
 
-  ! Shares of the wall time: mean over the ranks and the slowest one.
+  ! Shares of the wall time: mean over the ranks, and the least and the most of any rank.
   subroutine print_clock()
-    real(8) :: mean(6), high(6)
+    real(8) :: mean(6), low(6), high(6), all
     integer :: i
     call mpi_reduce(clock,mean,6,mpi_real8,mpi_sum,0,cart3d%comm)
+    call mpi_reduce(clock,low, 6,mpi_real8,mpi_min,0,cart3d%comm)
     call mpi_reduce(clock,high,6,mpi_real8,mpi_max,0,cart3d%comm)
-    if( root ) write(6,'(a,6(2x,a,f5.1,a,f5.1,a))') ' time [%], mean (slowest rank):', &
-         ( trim(clock_name(i)), 100*mean(i)/nproc/sum(mean/nproc), ' (', 100*high(i)/sum(mean/nproc), ')', i=1,6 )
+    all = sum(mean)/nproc/100.d0
+    if( root ) write(6,'(a,6(2x,a,f5.1,a,f5.1,a,f5.1,a))') ' time [%], mean (least-most):', &
+         ( trim(clock_name(i)), mean(i)/nproc/all, ' (', low(i)/all, '-', high(i)/all, ')', i=1,6 )
   end subroutine print_clock
 
   ! step, t, dt, density range of the plasma, floored cells and the mass they add per
