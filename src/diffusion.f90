@@ -18,8 +18,9 @@ module diffusion
   integer, private :: b1(3), b2(3)     ! cells of this rank the diffusion changes
   integer, private :: g1(3), g2(3)     ! the same with the ghost cells it reads
   logical, private :: on(2,3), active = .false.
-  real(8), allocatable, private, dimension(:,:,:,:) :: w, Y0, Y1, Y2, R
+  real(8), allocatable, private, dimension(:,:,:,:) :: w, Y0, Y1, Y2, R   ! over the box g1:g2
   real(8), allocatable, private, dimension(:,:,:)   :: Ep, Eq
+  integer, allocatable, private :: r1(:,:), r2(:,:)                       ! part of a row that changes
   integer :: stages = 0
 
 contains
@@ -46,14 +47,22 @@ contains
        on(1,d) = l(d)-1 <= ng     .and. h(d)+1 >= ng+1
        on(2,d) = h(d)+1 >= m(d)-ng+1 .and. l(d)-1 <= m(d)-ng
     enddo
-    allocate( w(ix,jx,kx,3), Y0(ix,jx,kx,3), Y1(ix,jx,kx,3), Y2(ix,jx,kx,3), R(ix,jx,kx,3), Ep(ix,jx,kx), Eq(ix,jx,kx) )
-    w = 0.d0
+    allocate( w(g1(1):g2(1),g1(2):g2(2),g1(3):g2(3),3) )
+    allocate( Y0, Y1, Y2, R, mold=w )
+    allocate( Ep(g1(1):g2(1),g1(2):g2(2),g1(3):g2(3)) );  allocate( Eq, mold=Ep )
+    allocate( r1(g1(2):g2(2),g1(3):g2(3)), r2(g1(2):g2(2),g1(3):g2(3)) )
+    w = 0.d0;  Ep = 0.d0;  Eq = 0.d0;  r1 = g2(1)+1;  r2 = g1(1)-1   ! empty rows
     do d=1,3                                     ! eta/eta_body on the high face of a cell
        e = 0;  e(d) = 1
-       do k=1,kx-e(3); do j=1,jx-e(2); do i=1,ix-e(1)
+       do k=g1(3),min(g2(3),kx-e(3)); do j=g1(2),min(g2(2),jx-e(2)); do i=g1(1),min(g2(1),ix-e(1))
           w(i,j,k,d) = 0.5d0*count( (/ solid(i,j,k), solid(i+e(1),j+e(2),k+e(3)) /) )
        enddo; enddo; enddo
     enddo
+    do k=b1(3),b2(3); do j=b1(2),b2(2); do i=b1(1),b2(1)
+       if( w(i,j,k,1)+w(i-1,j,k,1)+w(i,j,k,2)+w(i,j-1,k,2)+w(i,j,k,3)+w(i,j,k-1,3) > 0.d0 ) then
+          r1(j,k) = min( r1(j,k), i );  r2(j,k) = max( r2(j,k), i )
+       endif
+    enddo; enddo; enddo
   end subroutine diffusion_init
 
   ! The ghost cells of U are out of date afterwards; those of B need not be valid before.
@@ -77,18 +86,18 @@ contains
     enddo; enddo; enddo; enddo
     call ghosts(Y0)
     do v=1,3; do k=g1(3),g2(3); do j=g1(2),g2(2); do i=g1(1),g2(1)
-       Y2(i,j,k,v) = Y0(i,j,k,v)
+       Y1(i,j,k,v) = Y0(i,j,k,v);  Y2(i,j,k,v) = Y0(i,j,k,v)
     enddo; enddo; enddo; enddo
     c = w1*dt*eta/dx**2
     call curl_curl(Y0)
-    do v=1,3; do k=b1(3),b2(3); do j=b1(2),b2(2); do i=b1(1),b2(1)
+    do v=1,3; do k=b1(3),b2(3); do j=b1(2),b2(2); do i=r1(j,k),r2(j,k)
        Y1(i,j,k,v) = Y0(i,j,k,v) + c*R(i,j,k,v)
     enddo; enddo; enddo; enddo
     call ghosts(Y1)
     do m=2,s
        mu = dble(2*m-1)/dble(m);  nu = dble(1-m)/dble(m)
        call curl_curl(Y1)
-       do v=1,3; do k=b1(3),b2(3); do j=b1(2),b2(2); do i=b1(1),b2(1)
+       do v=1,3; do k=b1(3),b2(3); do j=b1(2),b2(2); do i=r1(j,k),r2(j,k)
           Y2(i,j,k,v) = mu*Y1(i,j,k,v) + nu*Y2(i,j,k,v) + mu*c*R(i,j,k,v)
        enddo; enddo; enddo; enddo
        call ghosts(Y2)
@@ -96,12 +105,14 @@ contains
     enddo
 
     do k=b1(3),b2(3); do j=b1(2),b2(2)
-       do i=b1(1),b2(1)
+       do i=r1(j,k),r2(j,k)
           U(i,j,k,en) = U(i,j,k,en) + 0.5d0*( Y1(i,j,k,1)**2 + Y1(i,j,k,2)**2 + Y1(i,j,k,3)**2 &
                                             - Y0(i,j,k,1)**2 - Y0(i,j,k,2)**2 - Y0(i,j,k,3)**2 )
        enddo
        do v=1,3
-          U(b1(1):b2(1),j,k,bx-1+v) = Y1(b1(1):b2(1),j,k,v)
+          do i=r1(j,k),r2(j,k)
+             U(i,j,k,bx-1+v) = Y1(i,j,k,v)
+          enddo
        enddo
     enddo; enddo
 
@@ -114,22 +125,18 @@ contains
     end subroutine swap
 
     subroutine ghosts(B)
-      real(8), intent(inout) :: B(ix,jx,kx,3)
+      real(8), intent(inout) :: B(g1(1):g2(1),g1(2):g2(2),g1(3):g2(3),3)
       integer :: d
       do d=1,3
-         call exchange(B,ix,jx,kx,3,d,1,g1,g2,on(:,d))
+         call exchange(B,g1,g2,3,(/ix,jx,kx/),d,1,on(:,d))
       enddo
     end subroutine ghosts
 
     ! R = -dx^2 curl( w curl B ) from the tangential electric field on cell faces.
     subroutine curl_curl(B)
-      real(8), intent(in) :: B(ix,jx,kx,3)
-      integer :: i, j, k, d, p, q, e1, e2, e3, a1, a2, a3, c1, c2, c3
-      real(8) :: h
+      real(8), intent(in) :: B(g1(1):g2(1),g1(2):g2(2),g1(3):g2(3),3)
+      integer :: i, j, k, d, p, q, l, h, e1, e2, e3, a1, a2, a3, c1, c2, c3
       if( .not. active ) return
-      do k=b1(3),b2(3); do j=b1(2),b2(2)
-         R(b1(1):b2(1),j,k,:) = 0.d0
-      enddo; enddo
       do d=1,3
          ! (d,p,q) is a cyclic permutation of (x,y,z)
          p = mod(d,3)+1;  q = mod(d+1,3)+1
@@ -138,21 +145,22 @@ contains
          c1 = merge(1,0,q==1);  c2 = merge(1,0,q==2);  c3 = merge(1,0,q==3)
          ! E_p = eta (d_q B_d - d_d B_q),  E_q = eta (d_d B_p - d_p B_d)
          do k=b1(3)-e3,b2(3); do j=b1(2)-e2,b2(2)
-!$omp simd private(h)
-            do i=b1(1)-e1,b2(1)
-               h = w(i,j,k,d)
-               Ep(i,j,k) = h*( 0.25d0*( B(i+c1,j+c2,k+c3,d)          - B(i-c1,j-c2,k-c3,d) &
+            l = min( r1(j,k), r1(j+e2,k+e3) ) - e1;  h = max( r2(j,k), r2(j+e2,k+e3) )
+!$omp simd
+            do i=l,h
+               Ep(i,j,k) = w(i,j,k,d)*( 0.25d0*( B(i+c1,j+c2,k+c3,d)          - B(i-c1,j-c2,k-c3,d) &
                                       + B(i+e1+c1,j+e2+c2,k+e3+c3,d) - B(i+e1-c1,j+e2-c2,k+e3-c3,d) ) &
                              - ( B(i+e1,j+e2,k+e3,q) - B(i,j,k,q) ) )
-               Eq(i,j,k) = h*( ( B(i+e1,j+e2,k+e3,p) - B(i,j,k,p) ) &
+               Eq(i,j,k) = w(i,j,k,d)*( ( B(i+e1,j+e2,k+e3,p) - B(i,j,k,p) ) &
                              - 0.25d0*( B(i+a1,j+a2,k+a3,d)          - B(i-a1,j-a2,k-a3,d) &
                                       + B(i+e1+a1,j+e2+a2,k+e3+a3,d) - B(i+e1-a1,j+e2-a2,k+e3-a3,d) ) )
             enddo
          enddo; enddo
-         ! dB_p/dt = + d_d E_q,  dB_q/dt = - d_d E_p
+         ! dB_p/dt = + d_d E_q,  dB_q/dt = - d_d E_p; each component gets two of the three directions
          do k=b1(3),b2(3); do j=b1(2),b2(2)
+            if( d == 1 ) R(r1(j,k):r2(j,k),j,k,:) = 0.d0
 !$omp simd
-            do i=b1(1),b2(1)
+            do i=r1(j,k),r2(j,k)
                R(i,j,k,p) = R(i,j,k,p) + Eq(i,j,k) - Eq(i-e1,j-e2,k-e3)
                R(i,j,k,q) = R(i,j,k,q) - Ep(i,j,k) + Ep(i-e1,j-e2,k-e3)
             enddo

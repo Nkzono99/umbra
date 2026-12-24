@@ -10,8 +10,8 @@ OpenMHD の作者による版ではなく、ここでの変更と不具合の責
 
 | 部分 | 方法 | 由来 |
 |---|---|---|
-| 流束 | HLLD（ほかに LLF、HLL、HLLC、LHLLD） | OpenMHD |
-| 補間・時間積分 | 2 次の slope limiter、TVD RK2 | OpenMHD |
+| 流束 | HLLD（ほかに LLF、HLL、HLLC、LHLLD） | OpenMHD の式を、行単位の SIMD に書き直し |
+| 補間・時間積分 | 2 次の slope limiter、TVD RK2 | OpenMHD の式を、面ごとの掃引（`src/sweep.f90`）に書き直し |
 | div B | GLM 法。面の Bn は GLM の Riemann 解の 1 つの値にそろえる（`common_bn`） | OpenMHD に追加 |
 | 外側の境界 | 面ごとに周期・流入（太陽風）・流出 | 追加 |
 | 天体の表面 | 半径 1 の球（階段状）。面の向こうを真空とみなした Riemann 解で吸収し、放出はしない | 追加 |
@@ -36,6 +36,9 @@ build は Intel の mpiifx（2023.2）で確かめた。GNU 用の設定（`make
 
 入力の項目と既定値は `src/config.f90` の先頭にある。領域の分割は `np` を書かなければ自動で決まる（`n` を割り切る数にする）。
 出力は `tools/umbra_io.py` の `Snapshot` で読む。
+
+並列は MPI だけ（1 コアに 1 rank）。1 rank あたり各方向 2 セル以上が要る。終わりに、時間の内訳（全 rank の平均と、最も遅い rank）を出す。
+月の計算（192×120×120、32 rank、Xeon Max 9480）で 1 コアあたり毎秒 1.7×10⁶ セル・step。
 
 ログの `absorbed` は天体が吸収する質量、`added` は下限が足した質量（2 段分の和なので上限の見積もり）で、どちらも ρUπR² で割った値。
 

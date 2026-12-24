@@ -15,7 +15,7 @@ contains
     real(8), intent(inout) :: U(ix,jx,kx,var1)
     integer :: d
     do d=1,3
-       call exchange(U,ix,jx,kx,var1,d,ng,(/1,1,1/),(/ix,jx,kx/),(/.true.,.true./))
+       call exchange(U,(/1,1,1/),(/ix,jx,kx/),var1,(/ix,jx,kx/),d,ng,(/.true.,.true./))
        if( cart3d%coords(d) == 0 )                 call outer(U,ix,jx,kx,d,1,bc_lo(d))
        if( cart3d%coords(d) == cart3d%sizes(d)-1 ) call outer(U,ix,jx,kx,d,2,bc_hi(d))
     enddo

@@ -134,7 +134,7 @@ contains
     real(8) :: rh, aM, Bh, vh, wh, yh, zh, pt, rLs, rRs, qL, qR, cL, cR
     real(8) :: vLs, wLs, yLs, zLs, vRs, wRs, yRs, zRs
     real(8) :: sg, v2s, w2s, y2s, z2s
-    real(8) :: s, rS, uS, vS, wS, nS, yS, zS, eS, bS, tS, aS, rSs, vSs, wSs, ySs, zSs, eSs, qS, a1, e2s
+    real(8) :: s, rS, uS, vS, wS, nS, yS, zS, eS, bS, tS, aS, rSs, vSs, wSs, ySs, zSs, eSs, qS, iL, iR, iS, a1, e2s
     logical :: left, single, hllc, low
 
     hllc = type == 2;  low = type == 4
@@ -146,11 +146,11 @@ contains
 !$omp simd private(f1,f2,B2,V2,psi,h1,h2,rL,uL,vL,wL,pgL,nL,yL,zL,eL,bL,aL,tL) &
 !$omp      private(rR,uR,vR,wR,pgR,nR,yR,zR,eR,bR,aR,tR,fLv,fLw,fLy,fLz,fRv,fRw,fRy,fRz) &
 !$omp      private(rh,aM,Bh,vh,wh,yh,zh,pt,rLs,rRs,qL,qR,cL,cR,vLs,wLs,yLs,zLs,vRs,wRs,yRs,zRs) &
-!$omp      private(sg,v2s,w2s,y2s,z2s,s,rS,uS,vS,wS,nS,yS,zS,eS,bS,tS,aS,rSs,vSs,wSs,ySs,zSs,eSs,qS,a1,e2s) &
+!$omp      private(sg,v2s,w2s,y2s,z2s,s,rS,uS,vS,wS,nS,yS,zS,eS,bS,tS,aS,rSs,vSs,wSs,ySs,zSs,eSs,qS,iL,iR,iS,a1,e2s) &
 !$omp      private(left,single)
     do i=1,n
        psi = 1.d0;  h1 = 0.d0;  h2 = 0.d0
-       ! outer states: total energy e, v.B b, total pressure t, squared fast speed a
+       ! outer states: total energy e, v.B b, total pressure t, a = 2 rho (fast speed)^2
        rL = L(i,ro); uL = L(i,vn); vL = L(i,vt1); wL = L(i,vt2)
        pgL = L(i,pr); nL = L(i,bn); yL = L(i,bt1); zL = L(i,bt2)
        V2 = uL*uL + vL*vL + wL*wL;  B2 = nL*nL + yL*yL + zL*zL
@@ -158,10 +158,10 @@ contains
        eL = 0.5d0*( rL*V2 + B2 ) + r1*pgL
        tL = pgL + 0.5d0*B2
        f1 = g*pgL;  f2 = f1+B2
-       aL = ( f2 + sqrt( max( f2*f2 - 4*f1*nL*nL, 0.d0 ) ) )/( 2*rL )
+       aL = f2 + sqrt( max( f2*f2 - 4*f1*nL*nL, 0.d0 ) )
        if( low ) then
           f1 = rL*V2;  f2 = f1+B2
-          h1 = ( f2 + sqrt( max( f2*f2 - 4*f1*nL*nL, 0.d0 ) ) )/( 2*rL )
+          h1 = f2 + sqrt( max( f2*f2 - 4*f1*nL*nL, 0.d0 ) )
        endif
 
        rR = R(i,ro); uR = R(i,vn); vR = R(i,vt1); wR = R(i,vt2)
@@ -171,73 +171,77 @@ contains
        eR = 0.5d0*( rR*V2 + B2 ) + r1*pgR
        tR = pgR + 0.5d0*B2
        f1 = g*pgR;  f2 = f1+B2
-       aR = ( f2 + sqrt( max( f2*f2 - 4*f1*nR*nR, 0.d0 ) ) )/( 2*rR )
+       aR = f2 + sqrt( max( f2*f2 - 4*f1*nR*nR, 0.d0 ) )
        if( low ) then
           f1 = rR*V2;  f2 = f1+B2
-          h2 = ( f2 + sqrt( max( f2*f2 - 4*f1*nR*nR, 0.d0 ) ) )/( 2*rR )
-          f1 = min( 1.d0, max(h1,h2)/max(aL,aR) )
+          h2 = f2 + sqrt( max( f2*f2 - 4*f1*nR*nR, 0.d0 ) )
+          f1 = min( 1.d0, max(h1*rR,h2*rL)/max(aL*rR,aR*rL) )
           psi = 2*sqrt(f1) - f1                    ! correction of the pressure at low Mach numbers
        endif
 
        ! fan speed (MK05 eq. 67)
-       f1 = sqrt( max( aL, aR ) )
+       f1 = sqrt( max( aL*rR, aR*rL )/( 2*rL*rR ) )
        aL = min(uL,uR) - f1;  aR = max(uL,uR) + f1
 
        ! tangential momentum and induction fluxes, HLL averages
        fLv = rL*uL*vL - nL*yL;  fLw = rL*uL*wL - nL*zL;  fLy = uL*yL - nL*vL;  fLz = uL*zL - nL*wL
        fRv = rR*uR*vR - nR*yR;  fRw = rR*uR*wR - nR*zR;  fRy = uR*yR - nR*vR;  fRz = uR*zR - nR*wR
-       f1 = 1.d0/( aR-aL )
-       rh = f1*( aR*rR - aL*rL - rR*uR + rL*uL )
-       aM = f1*( aR*rR*uR - aL*rL*uL - ( rR*uR*uR - nR*nR + tR ) + ( rL*uL*uL - nL*nL + tL ) )/rh
-       vh = f1*( aR*rR*vR - aL*rL*vL - fRv + fLv )/rh
-       wh = f1*( aR*rR*wR - aL*rL*wL - fRw + fLw )/rh
+       rh = aR*rR - aL*rL - rR*uR + rL*uL
+       f2 = 1.d0/( rh*( aR-aL ) )
+       f1 = f2*rh;  f2 = f2*( aR-aL )            ! 1/(aR-aL), 1/rh
+       aM = f2*( aR*rR*uR - aL*rL*uL - ( rR*uR*uR - nR*nR + tR ) + ( rL*uL*uL - nL*nL + tL ) )
+       vh = f2*( aR*rR*vR - aL*rL*vL - fRv + fLv )
+       wh = f2*( aR*rR*wR - aL*rL*wL - fRw + fLw )
        Bh = f1*( aR*nR - aL*nL )
        yh = f1*( aR*yR - aL*yL - fRy + fLy )
        zh = f1*( aR*zR - aL*zL - fRz + fLz )
 
-       ! star states
+       ! star states (divisions are the main cost, so several share one)
        qL = rL*( aL-uL );  qR = rR*( aR-uR )
        if( low ) then
           pt = ( qR*tL - qL*tR + psi*qL*qR*( uR-uL ) )/( qR-qL )
        else
           pt = tL + qL*( aM-uL )
        endif
-       rLs = qL/( aL-aM );  rRs = qR/( aR-aM )
+       f1 = 1.d0/( ( aL-aM )*( aR-aM ) )
+       iL = f1*( aR-aM );  iR = f1*( aL-aM )     ! 1/(aL-aM), 1/(aR-aM)
+       rLs = qL*iL;  rRs = qR*iR
        cL = sqrt( rLs );  cR = sqrt( rRs )
-       single = hllc .or. aL >= aM - hllg_factor*abs(Bh)/cL .or. aM + hllg_factor*abs(Bh)/cR >= aR
+       single = hllc .or. ( aM-aL )*cL <= hllg_factor*abs(Bh) .or. ( aR-aM )*cR <= hllg_factor*abs(Bh)
        if( single ) then
           vLs = vh;  wLs = wh;  yLs = yh;  zLs = zh
           vRs = vh;  wRs = wh;  yRs = yh;  zRs = zh
        else
-          f1 = 1.d0/( qL*( aL-aM ) - Bh*Bh )
-          f2 = f1*( qL*( aL-uL ) - Bh*Bh );  yLs = yL*f2;  zLs = zL*f2
-          f2 = f1*Bh*( aM-uL );              vLs = vL - f2*yL;  wLs = wL - f2*zL
-          f1 = 1.d0/( qR*( aR-aM ) - Bh*Bh )
-          f2 = f1*( qR*( aR-uR ) - Bh*Bh );  yRs = yR*f2;  zRs = zR*f2
-          f2 = f1*Bh*( aM-uR );              vRs = vR - f2*yR;  wRs = wR - f2*zR
+          h1 = qL*( aL-aM ) - Bh*Bh;  h2 = qR*( aR-aM ) - Bh*Bh
+          f1 = 1.d0/( h1*h2 );  h1 = f1*h1;  h2 = f1*h2       ! h2 = 1/(left one), h1 = 1/(right one)
+          f2 = h2*( qL*( aL-uL ) - Bh*Bh );  yLs = yL*f2;  zLs = zL*f2
+          f2 = h2*Bh*( aM-uL );              vLs = vL - f2*yL;  wLs = wL - f2*zL
+          f2 = h1*( qR*( aR-uR ) - Bh*Bh );  yRs = yR*f2;  zRs = zR*f2
+          f2 = h1*Bh*( aM-uR );              vRs = vR - f2*yR;  wRs = wR - f2*zR
        endif
-
-       ! between the Alfven waves
-       sg  = sign( 1.d0, Bh )
-       f1  = 1.d0/( cL+cR )
-       v2s = f1*( cL*vLs + cR*vRs + ( yRs-yLs )*sg )
-       w2s = f1*( cL*wLs + cR*wRs + ( zRs-zLs )*sg )
-       y2s = f1*( cL*yRs + cR*yLs + cL*cR*( vRs-vLs )*sg )
-       z2s = f1*( cL*zRs + cR*zLs + cL*cR*( wRs-wLs )*sg )
 
        left = aM >= 0.d0
        if( left ) then
           s = -1.d0
           rS = rL; uS = uL; vS = vL; wS = wL; nS = nL; yS = yL; zS = zL; eS = eL; bS = bL; tS = tL
-          aS = aL;  rSs = rLs;  vSs = vLs;  wSs = wLs;  ySs = yLs;  zSs = zLs;  qS = cL
+          aS = aL;  rSs = rLs;  vSs = vLs;  wSs = wLs;  ySs = yLs;  zSs = zLs;  qS = cL;  iS = iL
        else
           s = 1.d0
           rS = rR; uS = uR; vS = vR; wS = wR; nS = nR; yS = yR; zS = zR; eS = eR; bS = bR; tS = tR
-          aS = aR;  rSs = rRs;  vSs = vRs;  wSs = wRs;  ySs = yRs;  zSs = zRs;  qS = cR
+          aS = aR;  rSs = rRs;  vSs = vRs;  wSs = wRs;  ySs = yRs;  zSs = zRs;  qS = cR;  iS = iR
        endif
-       eSs = ( ( aS-uS )*eS - tS*uS + pt*aM + Bh*( bS - aM*Bh - vSs*ySs - wSs*zSs ) )/( aS-aM )
+       eSs = iS*( ( aS-uS )*eS - tS*uS + pt*aM + Bh*( bS - aM*Bh - vSs*ySs - wSs*zSs ) )
+
+       ! between the Alfven waves
+       sg  = sign( 1.d0, Bh )
+       f1  = 1.d0/( ( cL+cR )*qS )
+       a1  = aM + s*abs(Bh)*f1*( cL+cR )
+       f1  = f1*qS
+       v2s = f1*( cL*vLs + cR*vRs + ( yRs-yLs )*sg )
+       w2s = f1*( cL*wLs + cR*wRs + ( zRs-zLs )*sg )
+       y2s = f1*( cL*yRs + cR*yLs + cL*cR*( vRs-vLs )*sg )
+       z2s = f1*( cL*zRs + cR*zLs + cL*cR*( wRs-wLs )*sg )
        e2s = eSs + s*sg*qS*( vSs*ySs + wSs*zSs - v2s*y2s - w2s*z2s )
-       a1  = aM + s*abs(Bh)/qS
        if( single ) a1 = 0.d0
        if( left ) then
           aS = min( aS, 0.d0 );  a1 = min( a1, 0.d0 )

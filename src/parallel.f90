@@ -34,18 +34,18 @@ contains
 
   !---------------------------------------------------------------------
   !  Fill w ghost layers of A(:,:,:,1:nv) on both sides of direction d from
-  !  the neighbours. l:h is the range of cells taken across the other two
-  !  directions, on(1:2) switches the low and the high side.
+  !  the neighbours. m: cells of the block with its ghosts. A holds the cells
+  !  l:h of it, all of which are taken across the other two directions.
+  !  on(1:2) switches the low and the high side.
   !---------------------------------------------------------------------
-  subroutine exchange(A,ix,jx,kx,nv,d,w,l,h,on)
-    integer, intent(in) :: ix, jx, kx, nv, d, w, l(3), h(3)
-    real(8), intent(inout) :: A(ix,jx,kx,nv)
+  subroutine exchange(A,l,h,nv,m,d,w,on)
+    integer, intent(in) :: l(3), h(3), nv, m(3), d, w
+    real(8), intent(inout) :: A(l(1):h(1),l(2):h(2),l(3):h(3),nv)
     logical, intent(in) :: on(2)
     real(8), allocatable, save :: buf(:,:)        ! send low, send high, receive low, receive high
     type(mpi_request) :: r(4)
-    integer :: s, c, m(3), a1(3), a2(3), ncell
+    integer :: s, c, a1(3), a2(3), ncell
 
-    m = (/ix,jx,kx/)
     a1 = l;  a2 = h;  a1(d) = 1;  a2(d) = w
     ncell = nv*product( a2-a1+1 )
     if( ncell <= 0 .or. .not. any(on) ) return
