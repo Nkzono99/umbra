@@ -9,7 +9,7 @@ module sweep
   use umbra_param
   use limiter_mod
   use flux_solver_mod
-  use body_mod, only : has_solid, touches, surface_states, surface_flux, absorbed
+  use body_mod, only : has_solid, touches, open_faces, surface_states, surface_flux, absorbed
   implicit none
   integer, private :: limiter_type, flux_type
   logical, private :: common_bn
@@ -112,13 +112,21 @@ contains
     subroutine face(LL,F,f1,f2,j,k,dir)
       real(8), intent(inout) :: LL(ix,var1), F(ix,var1)
       integer, intent(in) :: f1, f2, j, k, dir
-      integer :: r
-      r = merge( f1+1, f1, dir==1 )
-      if( common_bn ) call glm_row(LL(f1,1),lo(r,1),ix,f2-f1+1,ch,dir)
-      call flux_row(F(f1,1),LL(f1,1),lo(r,1),ix,f2-f1+1,ch,dir,flux_type)
-      if( has_solid ) then
-         if( touches(j,k,dir) ) call surface_flux(F,W,V,ix,jx,kx,f1,f2,j,k,dir,dx)
+      integer :: d, n, a
+      logical :: body
+      d = merge( 1, 0, dir==1 );  body = .false.
+      if( has_solid ) body = touches(j,k,dir)
+      if( common_bn ) call glm_row(LL(f1,1),lo(f1+d,1),ix,f2-f1+1,ch,dir)
+      if( body ) then
+         do n=open_faces%first(j,k,dir),open_faces%last(j,k,dir)
+            a = open_faces%a(n)
+            call flux_row(F(a,1),LL(a,1),lo(a+d,1),ix,open_faces%b(n)-a+1,dir,flux_type)
+         enddo
+         call surface_flux(F,W,V,ix,jx,kx,j,k,dir,dx)
+      else
+         call flux_row(F(f1,1),LL(f1,1),lo(f1+d,1),ix,f2-f1+1,dir,flux_type)
       endif
+      call glm_flux(F(f1,1),LL(f1,1),lo(f1+d,1),ix,f2-f1+1,ch,dir)
     end subroutine face
 
   end subroutine stage

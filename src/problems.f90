@@ -60,7 +60,7 @@ contains
        U(i,j,k,ps)    = 0.d0
        U(i,j,k,en)    = 0.5d0*( r*dot_product(v,v) + dot_product(B,B) ) + (1.d0/(gamma-1.d0))*pg
     enddo; enddo; enddo
-    call body_rows(jx,kx)
+    call body_rows(ix,jx,kx)
   end subroutine initial_state
 
   pure real(8) function loop_a(xx,yy,zz)

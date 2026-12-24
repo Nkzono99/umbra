@@ -18,25 +18,31 @@ module flux_solver_mod
 
 contains
 
-  ! L, R: primitive variables (vx:pr) and ro:ps left and right of the faces.
-  subroutine flux_row(F,L,R,nd,n,ch,dir,type)
+  ! L, R: primitive variables (vx:pr) and ro:ps left and right of the faces. F(bn) and F(ps): see glm_flux.
+  subroutine flux_row(F,L,R,nd,n,dir,type)
     integer, intent(in)  :: nd, n, dir, type
-    real(8), intent(out) :: F(nd,var1)
-    real(8), intent(in)  :: L(nd,var1), R(nd,var1), ch
-    integer :: i, bn
-    real(8) :: ch2
+    real(8), intent(inout) :: F(nd,var1)
+    real(8), intent(in)  :: L(nd,var1), R(nd,var1)
     if( type >= 2 ) then
        call contact_row(F,L,R,nd,n,dir,type)
     else
        call hll_row(F,L,R,nd,n,dir,type)
     endif
+  end subroutine flux_row
+
+  subroutine glm_flux(F,L,R,nd,n,ch,dir)
+    integer, intent(in)  :: nd, n, dir
+    real(8), intent(inout) :: F(nd,var1)
+    real(8), intent(in)  :: L(nd,var1), R(nd,var1), ch
+    integer :: i, bn
+    real(8) :: ch2
     bn = bx+dir-1;  ch2 = ch**2
 !$omp simd
     do i=1,n
        F(i,bn) = 0.5d0*(     ( L(i,ps)+R(i,ps) ) - ch*( R(i,bn)-L(i,bn) ) )
        F(i,ps) = 0.5d0*( ch2*( L(i,bn)+R(i,bn) ) - ch*( R(i,ps)-L(i,ps) ) )
     enddo
-  end subroutine flux_row
+  end subroutine glm_flux
 
   !---------------------------------------------------------------------
   !  One B_n and psi per face: the exact Riemann solution of the 2x2 GLM
@@ -64,7 +70,7 @@ contains
   !---------------------------------------------------------------------
   subroutine hll_row(F,L,R,nd,n,dir,type)
     integer, intent(in)  :: nd, n, dir, type
-    real(8), intent(out) :: F(nd,var1)
+    real(8), intent(inout) :: F(nd,var1)
     real(8), intent(in)  :: L(nd,var1), R(nd,var1)
     integer :: i, vn, vt1, vt2, bn, bt1, bt2
     real(8) :: r1, r2, g, f1, f2, B2
@@ -129,7 +135,7 @@ contains
   !---------------------------------------------------------------------
   subroutine contact_row(F,L,R,nd,n,dir,type)
     integer, intent(in)  :: nd, n, dir, type
-    real(8), intent(out) :: F(nd,var1)
+    real(8), intent(inout) :: F(nd,var1)
     real(8), intent(in)  :: L(nd,var1), R(nd,var1)
     integer :: i0
     do i0=1,n,nb
@@ -139,7 +145,7 @@ contains
 
   subroutine contact_block(F,L,R,nd,n,dir,type)
     integer, intent(in)  :: nd, n, dir, type
-    real(8), intent(out) :: F(nd,var1)
+    real(8), intent(inout) :: F(nd,var1)
     real(8), intent(in)  :: L(nd,var1), R(nd,var1)
     integer :: i, vn, vt1, vt2, bn, bt1, bt2, mn, mt1, mt2
     real(8) :: r1, r2, g, f1, f2, B2, V2, h1, h2
