@@ -44,7 +44,7 @@ contains
     logical, intent(in) :: on(2)
     real(8), allocatable, save :: buf(:,:)        ! send low, send high, receive low, receive high
     type(mpi_request) :: r(4)
-    integer :: s, c, a1(3), a2(3), ncell
+    integer :: s, a1(3), a2(3), ncell
 
     a1 = l;  a2 = h;  a1(d) = 1;  a2(d) = w
     ncell = nv*product( a2-a1+1 )
@@ -62,7 +62,7 @@ contains
        if( .not. on(s) ) cycle
        if( nbr(s,d) /= mpi_proc_null ) then
           a1(d) = merge( ng+1, m(d)-ng-w+1, s==1 );  a2(d) = a1(d)+w-1
-          call pack(buf(1,s))
+          call pack(buf(1,s),A,l,h,nv,a1,a2)
        endif
        call mpi_isend(buf(1,s),ncell,mpi_real8,nbr(s,d),13-s,cart3d%comm,r(2+s))  ! arrives on the other side
     enddo
@@ -70,35 +70,40 @@ contains
     do s=1,2
        if( .not. on(s) .or. nbr(s,d) == mpi_proc_null ) cycle
        a1(d) = merge( ng-w+1, m(d)-ng+1, s==1 );  a2(d) = a1(d)+w-1
-       call unpack(buf(1,2+s))
+       call unpack(buf(1,2+s),A,l,h,nv,a1,a2)
     enddo
 
-  contains
-
-    subroutine pack(b)
-      real(8), intent(out) :: b(*)
-      integer :: i, j, k, v, n
-      n = a2(1)-a1(1)+1;  c = 0
-      do v=1,nv; do k=a1(3),a2(3); do j=a1(2),a2(2)
-         do i=1,n
-            b(c+i) = A(a1(1)-1+i,j,k,v)
-         enddo
-         c = c+n
-      enddo; enddo; enddo
-    end subroutine pack
-
-    subroutine unpack(b)
-      real(8), intent(in) :: b(*)
-      integer :: i, j, k, v, n
-      n = a2(1)-a1(1)+1;  c = 0
-      do v=1,nv; do k=a1(3),a2(3); do j=a1(2),a2(2)
-         do i=1,n
-            A(a1(1)-1+i,j,k,v) = b(c+i)
-         enddo
-         c = c+n
-      enddo; enddo; enddo
-    end subroutine unpack
-
   end subroutine exchange
+
+  ! The cells a1:a2 of A, to and from a contiguous buffer.
+  subroutine pack(b,A,l,h,nv,a1,a2)
+    integer, intent(in)  :: l(3), h(3), nv, a1(3), a2(3)
+    real(8), intent(out) :: b(*)
+    real(8), intent(in)  :: A(l(1):h(1),l(2):h(2),l(3):h(3),nv)
+    integer :: i, j, k, v, n, i0, c
+    i0 = a1(1)-1;  n = a2(1)-i0;  c = 0
+    do v=1,nv; do k=a1(3),a2(3); do j=a1(2),a2(2)
+!$omp simd
+       do i=1,n
+          b(c+i) = A(i0+i,j,k,v)
+       enddo
+       c = c+n
+    enddo; enddo; enddo
+  end subroutine pack
+
+  subroutine unpack(b,A,l,h,nv,a1,a2)
+    integer, intent(in)    :: l(3), h(3), nv, a1(3), a2(3)
+    real(8), intent(in)    :: b(*)
+    real(8), intent(inout) :: A(l(1):h(1),l(2):h(2),l(3):h(3),nv)
+    integer :: i, j, k, v, n, i0, c
+    i0 = a1(1)-1;  n = a2(1)-i0;  c = 0
+    do v=1,nv; do k=a1(3),a2(3); do j=a1(2),a2(2)
+!$omp simd
+       do i=1,n
+          A(i0+i,j,k,v) = b(c+i)
+       enddo
+       c = c+n
+    enddo; enddo; enddo
+  end subroutine unpack
 
 end module parallel

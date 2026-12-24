@@ -13,6 +13,7 @@
 module flux_solver_mod
   use umbra_param
   implicit none
+  integer, parameter, private :: nb = 64                 ! faces per pass of the HLLD loops
   real(8), parameter, private :: hllg_factor = 1.001d0   ! threshold of the switch to HLLC-G
 
 contains
@@ -121,13 +122,27 @@ contains
   !     F = F(S) + aS (Us - U) + a1 (U2 - Us),
   !  aS and a1 being the speeds of S's fast and Alfven waves, set to zero
   !  if the wave does not cross the face.
+  !
+  !  The square roots and divisions of a face wait for one another, so the
+  !  fan speed, which starts that chain, has a loop of its own. Cutting the
+  !  chain where more values cross from loop to loop made it slower.
   !---------------------------------------------------------------------
   subroutine contact_row(F,L,R,nd,n,dir,type)
     integer, intent(in)  :: nd, n, dir, type
     real(8), intent(out) :: F(nd,var1)
     real(8), intent(in)  :: L(nd,var1), R(nd,var1)
+    integer :: i0
+    do i0=1,n,nb
+       call contact_block(F(i0,1),L(i0,1),R(i0,1),nd,min(nb,n-i0+1),dir,type)
+    enddo
+  end subroutine contact_row
+
+  subroutine contact_block(F,L,R,nd,n,dir,type)
+    integer, intent(in)  :: nd, n, dir, type
+    real(8), intent(out) :: F(nd,var1)
+    real(8), intent(in)  :: L(nd,var1), R(nd,var1)
     integer :: i, vn, vt1, vt2, bn, bt1, bt2, mn, mt1, mt2
-    real(8) :: r1, r2, g, f1, f2, B2, V2, psi, h1, h2
+    real(8) :: r1, r2, g, f1, f2, B2, V2, h1, h2
     real(8) :: rL, uL, vL, wL, pgL, nL, yL, zL, eL, bL, aL, tL
     real(8) :: rR, uR, vR, wR, pgR, nR, yR, zR, eR, bR, aR, tR
     real(8) :: fLv, fLw, fLy, fLz, fRv, fRw, fRy, fRz
@@ -136,6 +151,8 @@ contains
     real(8) :: sg, v2s, w2s, y2s, z2s
     real(8) :: s, rS, uS, vS, wS, nS, yS, zS, eS, bS, tS, aS, rSs, vSs, wSs, ySs, zSs, eSs, qS, iL, iR, iS, a1, e2s
     logical :: left, single, hllc, low
+    real(8), save :: fan(nb), psi(nb)      ! fan speed, low Mach number factor
+!dir$ attributes align : 64 :: fan, psi
 
     hllc = type == 2;  low = type == 4
     g = gamma;  r1 = 1.d0/(g-1.d0);  r2 = g/(g-1.d0)
@@ -143,13 +160,35 @@ contains
     mn = mx+dir-1;  mt1 = mx+mod(dir,3);  mt2 = mx+mod(dir+1,3)
     bn = bx+dir-1;  bt1 = bx+mod(dir,3);  bt2 = bx+mod(dir+1,3)
 
-!$omp simd private(f1,f2,B2,V2,psi,h1,h2,rL,uL,vL,wL,pgL,nL,yL,zL,eL,bL,aL,tL) &
+!$omp simd private(f1,f2,B2,rL,pgL,nL,rR,pgR,nR,aL,aR,h1,h2)
+    do i=1,n
+       rL = L(i,ro);  pgL = L(i,pr);  nL = L(i,bn)
+       B2 = nL*nL + L(i,bt1)*L(i,bt1) + L(i,bt2)*L(i,bt2)
+       f1 = g*pgL;  f2 = f1+B2
+       aL = f2 + sqrt( max( f2*f2 - 4*f1*nL*nL, 0.d0 ) )
+       rR = R(i,ro);  pgR = R(i,pr);  nR = R(i,bn)
+       B2 = nR*nR + R(i,bt1)*R(i,bt1) + R(i,bt2)*R(i,bt2)
+       f1 = g*pgR;  f2 = f1+B2
+       aR = f2 + sqrt( max( f2*f2 - 4*f1*nR*nR, 0.d0 ) )
+       fan(i) = sqrt( max( aL*rR, aR*rL )/( 2*rL*rR ) )
+       if( low ) then                              ! correction of the pressure at low Mach numbers
+          f1 = rL*( L(i,vn)*L(i,vn) + L(i,vt1)*L(i,vt1) + L(i,vt2)*L(i,vt2) )
+          f2 = f1 + nL*nL + L(i,bt1)*L(i,bt1) + L(i,bt2)*L(i,bt2)
+          h1 = f2 + sqrt( max( f2*f2 - 4*f1*nL*nL, 0.d0 ) )
+          f1 = rR*( R(i,vn)*R(i,vn) + R(i,vt1)*R(i,vt1) + R(i,vt2)*R(i,vt2) )
+          f2 = f1 + nR*nR + R(i,bt1)*R(i,bt1) + R(i,bt2)*R(i,bt2)
+          h2 = f2 + sqrt( max( f2*f2 - 4*f1*nR*nR, 0.d0 ) )
+          f1 = min( 1.d0, max(h1*rR,h2*rL)/max(aL*rR,aR*rL) )
+          psi(i) = 2*sqrt(f1) - f1
+       endif
+    enddo
+
+!$omp simd private(f1,f2,B2,V2,h1,h2,rL,uL,vL,wL,pgL,nL,yL,zL,eL,bL,aL,tL) &
 !$omp      private(rR,uR,vR,wR,pgR,nR,yR,zR,eR,bR,aR,tR,fLv,fLw,fLy,fLz,fRv,fRw,fRy,fRz) &
 !$omp      private(rh,aM,Bh,vh,wh,yh,zh,pt,rLs,rRs,qL,qR,cL,cR,vLs,wLs,yLs,zLs,vRs,wRs,yRs,zRs) &
 !$omp      private(sg,v2s,w2s,y2s,z2s,s,rS,uS,vS,wS,nS,yS,zS,eS,bS,tS,aS,rSs,vSs,wSs,ySs,zSs,eSs,qS,iL,iR,iS,a1,e2s) &
 !$omp      private(left,single)
     do i=1,n
-       psi = 1.d0;  h1 = 0.d0;  h2 = 0.d0
        ! outer states: total energy e, v.B b, total pressure t, a = 2 rho (fast speed)^2
        rL = L(i,ro); uL = L(i,vn); vL = L(i,vt1); wL = L(i,vt2)
        pgL = L(i,pr); nL = L(i,bn); yL = L(i,bt1); zL = L(i,bt2)
@@ -157,12 +196,6 @@ contains
        bL = uL*nL + vL*yL + wL*zL
        eL = 0.5d0*( rL*V2 + B2 ) + r1*pgL
        tL = pgL + 0.5d0*B2
-       f1 = g*pgL;  f2 = f1+B2
-       aL = f2 + sqrt( max( f2*f2 - 4*f1*nL*nL, 0.d0 ) )
-       if( low ) then
-          f1 = rL*V2;  f2 = f1+B2
-          h1 = f2 + sqrt( max( f2*f2 - 4*f1*nL*nL, 0.d0 ) )
-       endif
 
        rR = R(i,ro); uR = R(i,vn); vR = R(i,vt1); wR = R(i,vt2)
        pgR = R(i,pr); nR = R(i,bn); yR = R(i,bt1); zR = R(i,bt2)
@@ -170,17 +203,9 @@ contains
        bR = uR*nR + vR*yR + wR*zR
        eR = 0.5d0*( rR*V2 + B2 ) + r1*pgR
        tR = pgR + 0.5d0*B2
-       f1 = g*pgR;  f2 = f1+B2
-       aR = f2 + sqrt( max( f2*f2 - 4*f1*nR*nR, 0.d0 ) )
-       if( low ) then
-          f1 = rR*V2;  f2 = f1+B2
-          h2 = f2 + sqrt( max( f2*f2 - 4*f1*nR*nR, 0.d0 ) )
-          f1 = min( 1.d0, max(h1*rR,h2*rL)/max(aL*rR,aR*rL) )
-          psi = 2*sqrt(f1) - f1                    ! correction of the pressure at low Mach numbers
-       endif
 
        ! fan speed (MK05 eq. 67)
-       f1 = sqrt( max( aL*rR, aR*rL )/( 2*rL*rR ) )
+       f1 = fan(i)
        aL = min(uL,uR) - f1;  aR = max(uL,uR) + f1
 
        ! tangential momentum and induction fluxes, HLL averages
@@ -199,7 +224,7 @@ contains
        ! star states (divisions are the main cost, so several share one)
        qL = rL*( aL-uL );  qR = rR*( aR-uR )
        if( low ) then
-          pt = ( qR*tL - qL*tR + psi*qL*qR*( uR-uL ) )/( qR-qL )
+          pt = ( qR*tL - qL*tR + psi(i)*qL*qR*( uR-uL ) )/( qR-qL )
        else
           pt = tL + qL*( aM-uL )
        endif
@@ -258,6 +283,6 @@ contains
        F(i,bt1) = uS*yS - nS*vS + aS*( ySs - yS ) + a1*( y2s-ySs )
        F(i,bt2) = uS*zS - nS*wS + aS*( zSs - zS ) + a1*( z2s-zSs )
     enddo
-  end subroutine contact_row
+  end subroutine contact_block
 
 end module flux_solver_mod

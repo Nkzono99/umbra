@@ -23,7 +23,7 @@ contains
 !$omp simd private(gA,gB,s)
        do i=1,n
           gA = b(i)-a(i);  gB = c(i)-b(i)
-          s = (sign(0.25d0,gA)+sign(0.25d0,gB))*min(abs(gA),abs(gB))
+          s = 0.5d0*( max( min(gA,gB), 0.d0 ) + min( max(gA,gB), 0.d0 ) )
           lo(i) = b(i)-s;  hi(i) = b(i)+s
        enddo
     case(2)
