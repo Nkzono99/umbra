@@ -18,8 +18,9 @@ module diffusion
   integer, private :: b1(3), b2(3)     ! cells of this rank the diffusion changes
   integer, private :: g1(3), g2(3)     ! the same with the ghost cells it reads
   logical, private :: on(2,3), active = .false.
-  real(8), allocatable, private, dimension(:,:,:,:) :: w, Y0, Y1, Y2, R   ! over the box g1:g2
-  real(8), allocatable, private, dimension(:,:,:)   :: Ep, Eq
+  real(8), allocatable, private, dimension(:,:,:,:) :: w, Y0, Y1, Y2      ! over the box g1:g2
+  ! E_p and -E_q on the high faces of a row across x, of two rows across y and of two planes across z
+  real(8), allocatable, private :: Ex(:,:), Ey(:,:,:), Ez(:,:,:,:)
   integer, allocatable, private :: r1(:,:), r2(:,:)                       ! part of a row that changes
   integer :: stages = 0
 
@@ -48,10 +49,10 @@ contains
        on(2,d) = h(d)+1 >= m(d)-ng+1 .and. l(d)-1 <= m(d)-ng
     enddo
     allocate( w(g1(1):g2(1),g1(2):g2(2),g1(3):g2(3),3) )
-    allocate( Y0, Y1, Y2, R, mold=w )
-    allocate( Ep(g1(1):g2(1),g1(2):g2(2),g1(3):g2(3)) );  allocate( Eq, mold=Ep )
+    allocate( Y0, Y1, Y2, mold=w )
+    allocate( Ex(g1(1):g2(1),2), Ey(g1(1):g2(1),2,0:1), Ez(g1(1):g2(1),2,g1(2):g2(2),0:1) )
     allocate( r1(g1(2):g2(2),g1(3):g2(3)), r2(g1(2):g2(2),g1(3):g2(3)) )
-    w = 0.d0;  Ep = 0.d0;  Eq = 0.d0;  r1 = g2(1)+1;  r2 = g1(1)-1   ! empty rows
+    w = 0.d0;  Ex = 0.d0;  Ey = 0.d0;  Ez = 0.d0;  r1 = g2(1)+1;  r2 = g1(1)-1   ! empty rows
     do d=1,3                                     ! eta/eta_body on the high face of a cell
        e = 0;  e(d) = 1
        do k=g1(3),min(g2(3),kx-e(3)); do j=g1(2),min(g2(2),jx-e(2)); do i=g1(1),min(g2(1),ix-e(1))
@@ -89,17 +90,11 @@ contains
        Y1(i,j,k,v) = Y0(i,j,k,v);  Y2(i,j,k,v) = Y0(i,j,k,v)
     enddo; enddo; enddo; enddo
     c = w1*dt*eta/dx**2
-    call curl_curl(Y0)
-    do v=1,3; do k=b1(3),b2(3); do j=b1(2),b2(2); do i=r1(j,k),r2(j,k)
-       Y1(i,j,k,v) = Y0(i,j,k,v) + c*R(i,j,k,v)
-    enddo; enddo; enddo; enddo
+    call advance(Y1,Y0,1.d0,0.d0,c)
     call ghosts(Y1)
     do m=2,s
        mu = dble(2*m-1)/dble(m);  nu = dble(1-m)/dble(m)
-       call curl_curl(Y1)
-       do v=1,3; do k=b1(3),b2(3); do j=b1(2),b2(2); do i=r1(j,k),r2(j,k)
-          Y2(i,j,k,v) = mu*Y1(i,j,k,v) + nu*Y2(i,j,k,v) + mu*c*R(i,j,k,v)
-       enddo; enddo; enddo; enddo
+       call advance(Y2,Y1,mu,nu,mu*c)
        call ghosts(Y2)
        call swap(Y1,Y2)
     enddo
@@ -132,41 +127,72 @@ contains
       enddo
     end subroutine ghosts
 
-    ! R = -dx^2 curl( w curl B ) from the tangential electric field on cell faces.
-    subroutine curl_curl(B)
-      real(8), intent(in) :: B(g1(1):g2(1),g1(2):g2(2),g1(3):g2(3),3)
-      integer :: i, j, k, d, p, q, l, h, e1, e2, e3, a1, a2, a3, c1, c2, c3
+    ! T <- f B + g T - c dx^2 curl( w curl B ), from the tangential electric field on cell faces: across d,
+    ! with (d,p,q) cyclic,  E_p = w (d_q B_d - d_d B_q)  and  F = -E_q = w (d_p B_d - d_d B_p),  times dx, and
+    ! dB_p/dt = -d_d F,  dB_q/dt = -d_d E_p.  The rows are short, so each has as few loops as possible.
+    subroutine advance(T,B,f,g,c)
+      real(8), intent(inout) :: T(g1(1):g2(1),g1(2):g2(2),g1(3):g2(3),3)
+      real(8), intent(in)    :: B(g1(1):g2(1),g1(2):g2(2),g1(3):g2(3),3), f, g, c
+      integer :: i, j, k, y, z                  ! y, z: the slots of the high faces; the low ones are in 1-y, 1-z
       if( .not. active ) return
-      do d=1,3
-         ! (d,p,q) is a cyclic permutation of (x,y,z)
-         p = mod(d,3)+1;  q = mod(d+1,3)+1
-         e1 = merge(1,0,d==1);  e2 = merge(1,0,d==2);  e3 = merge(1,0,d==3)
-         a1 = merge(1,0,p==1);  a2 = merge(1,0,p==2);  a3 = merge(1,0,p==3)
-         c1 = merge(1,0,q==1);  c2 = merge(1,0,q==2);  c3 = merge(1,0,q==3)
-         ! E_p = eta (d_q B_d - d_d B_q),  E_q = eta (d_d B_p - d_p B_d)
-         do k=b1(3)-e3,b2(3); do j=b1(2)-e2,b2(2)
-            l = min( r1(j,k), r1(j+e2,k+e3) ) - e1;  h = max( r2(j,k), r2(j+e2,k+e3) )
+      z = 0
+      do j=b1(2),b2(2)
+         call z_faces(B,Ez(:,:,j,z),j,b1(3)-1)
+      enddo
+      do k=b1(3),b2(3)
+         z = 1-z;  y = 0
+         call y_faces(B,Ey(:,:,y),b1(2)-1,k)
+         do j=b1(2),b2(2)
+            y = 1-y
+            call y_faces(B,Ey(:,:,y),j,k)
+            call z_faces(B,Ez(:,:,j,z),j,k)
+            if( r1(j,k) > r2(j,k) ) cycle
 !$omp simd
-            do i=l,h
-               Ep(i,j,k) = w(i,j,k,d)*( 0.25d0*( B(i+c1,j+c2,k+c3,d)          - B(i-c1,j-c2,k-c3,d) &
-                                      + B(i+e1+c1,j+e2+c2,k+e3+c3,d) - B(i+e1-c1,j+e2-c2,k+e3-c3,d) ) &
-                             - ( B(i+e1,j+e2,k+e3,q) - B(i,j,k,q) ) )
-               Eq(i,j,k) = w(i,j,k,d)*( ( B(i+e1,j+e2,k+e3,p) - B(i,j,k,p) ) &
-                             - 0.25d0*( B(i+a1,j+a2,k+a3,d)          - B(i-a1,j-a2,k-a3,d) &
-                                      + B(i+e1+a1,j+e2+a2,k+e3+a3,d) - B(i+e1-a1,j+e2-a2,k+e3-a3,d) ) )
+            do i=r1(j,k)-1,r2(j,k)              ! E_y and -E_z on the high x faces
+               Ex(i,1) = w(i,j,k,1)*( 0.25d0*( B(i,j,k+1,1) - B(i,j,k-1,1) + B(i+1,j,k+1,1) - B(i+1,j,k-1,1) ) &
+                                      - ( B(i+1,j,k,3) - B(i,j,k,3) ) )
+               Ex(i,2) = w(i,j,k,1)*( 0.25d0*( B(i,j+1,k,1) - B(i,j-1,k,1) + B(i+1,j+1,k,1) - B(i+1,j-1,k,1) ) &
+                                      - ( B(i+1,j,k,2) - B(i,j,k,2) ) )
             enddo
-         enddo; enddo
-         ! dB_p/dt = + d_d E_q,  dB_q/dt = - d_d E_p; each component gets two of the three directions
-         do k=b1(3),b2(3); do j=b1(2),b2(2)
-            if( d == 1 ) R(r1(j,k):r2(j,k),j,k,:) = 0.d0
 !$omp simd
             do i=r1(j,k),r2(j,k)
-               R(i,j,k,p) = R(i,j,k,p) + Eq(i,j,k) - Eq(i-e1,j-e2,k-e3)
-               R(i,j,k,q) = R(i,j,k,q) - Ep(i,j,k) + Ep(i-e1,j-e2,k-e3)
+               T(i,j,k,1) = f*B(i,j,k,1) + g*T(i,j,k,1) + c*( Ey(i,1,1-y) - Ey(i,1,y) - Ez(i,2,j,z) + Ez(i,2,j,1-z) )
+               T(i,j,k,2) = f*B(i,j,k,2) + g*T(i,j,k,2) + c*( Ex(i-1,2)   - Ex(i,2)   - Ez(i,1,j,z) + Ez(i,1,j,1-z) )
+               T(i,j,k,3) = f*B(i,j,k,3) + g*T(i,j,k,3) + c*( Ex(i-1,1)   - Ex(i,1)   - Ey(i,2,y)   + Ey(i,2,1-y) )
             enddo
-         enddo; enddo
+         enddo
       enddo
-    end subroutine curl_curl
+    end subroutine advance
+
+    ! E_z and -E_x on the high y faces of row (j,k).
+    subroutine y_faces(B,E,j,k)
+      real(8), intent(in)    :: B(g1(1):g2(1),g1(2):g2(2),g1(3):g2(3),3)
+      real(8), intent(inout) :: E(g1(1):g2(1),2)
+      integer, intent(in)    :: j, k
+      integer :: i
+!$omp simd
+      do i=min( r1(j,k), r1(j+1,k) ),max( r2(j,k), r2(j+1,k) )
+         E(i,1) = w(i,j,k,2)*( 0.25d0*( B(i+1,j,k,2) - B(i-1,j,k,2) + B(i+1,j+1,k,2) - B(i-1,j+1,k,2) ) &
+                               - ( B(i,j+1,k,1) - B(i,j,k,1) ) )
+         E(i,2) = w(i,j,k,2)*( 0.25d0*( B(i,j,k+1,2) - B(i,j,k-1,2) + B(i,j+1,k+1,2) - B(i,j+1,k-1,2) ) &
+                               - ( B(i,j+1,k,3) - B(i,j,k,3) ) )
+      enddo
+    end subroutine y_faces
+
+    ! E_x and -E_y on the high z faces of row (j,k).
+    subroutine z_faces(B,E,j,k)
+      real(8), intent(in)    :: B(g1(1):g2(1),g1(2):g2(2),g1(3):g2(3),3)
+      real(8), intent(inout) :: E(g1(1):g2(1),2)
+      integer, intent(in)    :: j, k
+      integer :: i
+!$omp simd
+      do i=min( r1(j,k), r1(j,k+1) ),max( r2(j,k), r2(j,k+1) )
+         E(i,1) = w(i,j,k,3)*( 0.25d0*( B(i,j+1,k,3) - B(i,j-1,k,3) + B(i,j+1,k+1,3) - B(i,j-1,k+1,3) ) &
+                               - ( B(i,j,k+1,2) - B(i,j,k,2) ) )
+         E(i,2) = w(i,j,k,3)*( 0.25d0*( B(i+1,j,k,3) - B(i-1,j,k,3) + B(i+1,j,k+1,3) - B(i-1,j,k+1,3) ) &
+                               - ( B(i,j,k+1,1) - B(i,j,k,1) ) )
+      enddo
+    end subroutine z_faces
 
   end subroutine diffuse
 

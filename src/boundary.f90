@@ -25,7 +25,7 @@ contains
     integer, intent(in) :: ix, jx, kx, d, side
     real(8), intent(inout) :: U(ix,jx,kx,var1)
     character(*), intent(in) :: kind
-    integer :: v, i, j, k, a(3), b(3), c(3)
+    integer :: v, i, j, k, j0, k0, a(3), b(3), c(3)
     real(8) :: w(var1)
     if( kind == 'periodic' ) return
     w = wind_state()
@@ -37,6 +37,7 @@ contains
        a(d) = b(d)-ng+1
     endif
     do v=1,var1; do k=a(3),b(3); do j=a(2),b(2)
+       j0 = merge( c(2), j, d==2 );  k0 = merge( c(3), k, d==3 )
        if( kind /= 'outflow' ) then
           do i=a(1),b(1)
              U(i,j,k,v) = w(v)
@@ -47,7 +48,7 @@ contains
           enddo
        else
           do i=a(1),b(1)
-             U(i,j,k,v) = U(i,merge(c(2),j,d==2),merge(c(3),k,d==3),v)
+             U(i,j,k,v) = U(i,j0,k0,v)
           enddo
        endif
     enddo; enddo; enddo
