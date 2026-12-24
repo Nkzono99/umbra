@@ -28,7 +28,8 @@ module parallel
 contains
 
   subroutine parallel_init()
-    call mpi_init()
+    integer :: provided
+    call mpi_init_thread(mpi_thread_funneled, provided)   ! the thread of text.c makes no MPI calls
     call mpi_comm_rank(mpi_comm_world, myrank)
     call mpi_comm_size(mpi_comm_world, nproc)
   end subroutine parallel_init

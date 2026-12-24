@@ -11,7 +11,7 @@ module output
   use umbra_param
   use parallel
   use boxes, only : b1, b2
-  use config, only : n
+  use config, only : n, fail
   implicit none
 
 contains
@@ -95,10 +95,10 @@ contains
 
     call local_part(ix,jx,kx,nf,sub,fs,ms)
     call mpi_file_open(mpi_comm_world, filename, mpi_mode_rdonly, mpi_info_null, fh, err)
-    if( err /= mpi_success ) call stop_all('cannot open '//trim(filename))
+    if( err /= mpi_success ) call fail('cannot open '//trim(filename))
     disp = 0;  call mpi_file_read_at_all(fh, disp, t, 1, mpi_real8, mpi_status_ignore)
     disp = 8;  call mpi_file_read_at_all(fh, disp, g0, 3, mpi_integer, mpi_status_ignore)
-    if( any( g0 /= nf ) ) call stop_all('grid of '//trim(filename)//' does not match the input')
+    if( any( g0 /= nf ) ) call fail('grid of '//trim(filename)//' does not match the input')
 
     call mpi_type_create_subarray(3,nf,sub,fs,mpi_order_fortran,mpi_real8,ftype)
     call mpi_type_create_subarray(3,(/ix,jx,kx/),sub,ms,mpi_order_fortran,mpi_real8,mtype)
@@ -125,12 +125,5 @@ contains
        c(i) = c(i-1) + dx
     enddo
   end function coordinates
-
-  subroutine stop_all(msg)
-    character(*), intent(in) :: msg
-    write(6,*) 'umbra: ', msg
-    flush(6)
-    call mpi_abort(mpi_comm_world, 1)
-  end subroutine stop_all
 
 end module output

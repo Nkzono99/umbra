@@ -23,19 +23,23 @@ B      = build
 FFLAGS ?= $(OPT)
 endif
 
-SRC = param parallel config u2v set_dt limiter flux_solver body sweep boxes boundary diffusion problems output umbra
-OBJ = $(SRC:%=$(B)/%.o)
+SRC = text param parallel config u2v set_dt limiter flux_solver body sweep boxes boundary diffusion problems output umbra
+OBJ = $(SRC:%=$(B)/%.o) $(B)/text_c.o
 
 $(B)/umbra: $(OBJ)
-	$(FC) $(FFLAGS) -o $@ $(OBJ)
+	$(FC) $(FFLAGS) -o $@ $(OBJ) -lpthread
 
 $(B)/%.o: src/%.f90 | $(B)
 	$(FC) $(FFLAGS) $(MODF)$(B) -c $< -o $@
+
+$(B)/text_c.o: src/text.c | $(B)
+	$(CC) -O2 -Wall -c $< -o $@
 
 $(B):
 	mkdir -p $@
 
 # module dependencies
+$(B)/config.o $(B)/u2v.o: $(B)/text.o
 $(B)/parallel.o $(B)/u2v.o $(B)/set_dt.o $(B)/flux_solver.o $(B)/body.o: $(B)/param.o
 $(B)/sweep.o: $(B)/param.o $(B)/limiter.o $(B)/flux_solver.o $(B)/body.o
 $(B)/boxes.o: $(B)/config.o $(B)/parallel.o

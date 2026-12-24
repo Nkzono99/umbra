@@ -6,6 +6,7 @@
 !  rho U^2 (B is divided by sqrt(mu0 rho U^2)); time is R/U.
 !-----------------------------------------------------------------------
 module config
+  use text, only : fail
   implicit none
 
   ! &grid
@@ -104,13 +105,5 @@ contains
     end function valid
 
   end subroutine read_config
-
-  subroutine fail(msg)
-    use mpi_f08, only : mpi_abort, mpi_comm_world
-    character(*), intent(in) :: msg
-    write(6,*) 'umbra: ', msg
-    flush(6)
-    call mpi_abort(mpi_comm_world, 1)
-  end subroutine fail
 
 end module config

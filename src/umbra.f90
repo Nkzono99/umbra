@@ -11,6 +11,7 @@
 !-----------------------------------------------------------------------
 program umbra
   use umbra_param
+  use text
   use config
   use parallel
   use boxes
@@ -27,7 +28,7 @@ program umbra
   integer :: ix, jx, kx, m(3), step, n_output, nfloor
   real(8) :: t, dt, dt0, ch, t_output, t_rate, rho_added, wall0
   logical :: root
-  character(256) :: arg
+  character(256) :: arg, line   ! line: of the standard output
   real(8), allocatable :: x(:), y(:), z(:)
   real(8), allocatable, dimension(:,:,:,:) :: U, U1, V
 
@@ -79,7 +80,10 @@ program umbra
      call lap(c_prim)
      if( dtout > 0.d0 .and. t >= t_output ) then   ! dtout = 0: no snapshots
         call write_snapshot(snapshot_name(n_output),ix,jx,kx,t,lo,dx,U,V)
-        if( root ) write(6,'(a,i6,a,f12.5)') ' output ', n_output, '  t =', t
+        if( root ) then
+           write(line,'(a,i6,a,f12.5)') ' output ', n_output, '  t =', t
+           call say(line)
+        endif
         n_output = n_output+1;  t_output = -dt0/3.d0 + n_output*dtout
         call lap(c_file)
      endif
@@ -118,9 +122,13 @@ program umbra
      t = t+dt
   enddo
 
-  if( root ) write(6,'(a,i9,a,f10.2,a,es10.3)') ' done: steps ', step-1, '  wall [s]', mpi_wtime()-wall0, &
-       '  cell-steps/s/rank ', dble(product(n))*(step-1)/(mpi_wtime()-wall0)/nproc
+  if( root ) then
+     write(line,'(a,i9,a,f10.2,a,es10.3)') ' done: steps ', step-1, '  wall [s]', mpi_wtime()-wall0, &
+          '  cell-steps/s/rank ', dble(product(n))*(step-1)/(mpi_wtime()-wall0)/nproc
+     call say(line)
+  endif
   call print_clock()
+  call finish_text()
   call mpi_finalize()
 
 contains
@@ -221,9 +229,11 @@ contains
     call mpi_reduce(clock,mean,6,mpi_real8,mpi_sum,0,mpi_comm_world)
     call mpi_reduce(clock,low, 6,mpi_real8,mpi_min,0,mpi_comm_world)
     call mpi_reduce(clock,high,6,mpi_real8,mpi_max,0,mpi_comm_world)
+    if( .not. root ) return
     all = sum(mean)/nproc/100.d0
-    if( root ) write(6,'(a,6(2x,a,f5.1,a,f5.1,a,f5.1,a))') ' time [%], mean (least-most):', &
+    write(line,'(a,6(2x,a,f5.1,a,f5.1,a,f5.1,a))') ' time [%], mean (least-most):', &
          ( trim(clock_name(i)), mean(i)/nproc/all, ' (', low(i)/all, '-', high(i)/all, ')', i=1,6 )
+    call say(line)
   end subroutine print_clock
 
   ! step, t, dt, density range of the plasma, floored cells and the mass they add per
@@ -236,9 +246,9 @@ contains
     call mpi_allreduce(mpi_in_place,rmin,1,mpi_real8,mpi_min,mpi_comm_world)
     area = 4.d0*atan(1.d0)
     if( root ) then
-       write(6,'(a,i8,a,f11.5,a,es10.3,a,es9.2,a,i9,a,es9.2,a,f8.5,a,i4)') ' step', step-1, ' t', t, ' dt', dt, &
+       write(line,'(a,i8,a,f11.5,a,es10.3,a,es9.2,a,i9,a,es9.2,a,f8.5,a,i4)') ' step', step-1, ' t', t, ' dt', dt, &
             ' rho_min', rmin, ' floored', nint(s(1)), ' added', s(2)/area, ' absorbed', s(3)/area, ' sts', stages
-       flush(6)
+       call say(line)
     endif
     nfloor = 0;  rho_added = 0.d0;  t_rate = t
   end subroutine log_line
@@ -246,17 +256,22 @@ contains
   subroutine print_header()
     integer :: cells_of(0:nproc-1)
     cells_of = product( b2-b1+1, 1 )
-    write(6,'(a)') ' UMBRA (derived from OpenMHD; GPLv3)'
-    write(6,'(a,3i6,a,es11.4)') ' cells', n, '   dx', dx
-    write(6,'(a,i6,a,i9,a,i9,a,i5)') ' ranks', nproc, '   cells of a rank', minval(cells_of), ' -', maxval(cells_of), &
+    call say(' UMBRA (derived from OpenMHD; GPLv3)')
+    write(line,'(a,3i6,a,es11.4)') ' cells', n, '   dx', dx
+    call say(line)
+    write(line,'(a,i6,a,i9,a,i9,a,i5)') ' ranks', nproc, '   cells of a rank', minval(cells_of), ' -', maxval(cells_of), &
          '   ranks for the diffusion', crew
-    write(6,'(4a)') ' problem ', trim(problem), '   output in ', trim(outdir)
+    call say(line)
+    call say(' problem '//trim(problem)//'   output in '//trim(outdir))
     if( problem == 'wind' ) then
-       write(6,'(a,3f9.5,a,f9.5)') ' upstream B/sqrt(mu0 rho U^2)', b_wind, '   p/(rho U^2)', p_wind
-       write(6,'(a,f7.2,a,f7.2,a,f8.3)') ' Mach numbers: sonic', 1.d0/sqrt(gamma*p_wind), &
+       write(line,'(a,3f9.5,a,f9.5)') ' upstream B/sqrt(mu0 rho U^2)', b_wind, '   p/(rho U^2)', p_wind
+       call say(line)
+       write(line,'(a,f7.2,a,f7.2,a,f8.3)') ' Mach numbers: sonic', 1.d0/sqrt(gamma*p_wind), &
             '  Alfven', 1.d0/sqrt(max(sum(b_wind**2),1.d-30)), '   time unit R/U [s]', radius_km/u_kms
+       call say(line)
     endif
-    if( eta_body > 0.d0 ) write(6,'(a,es10.3)') ' eta/(U R) inside the body', eta_body
+    write(line,'(a,es10.3)') ' eta/(U R) inside the body', eta_body
+    if( eta_body > 0.d0 ) call say(line)
   end subroutine print_header
 
   character(256) function snapshot_name(m)

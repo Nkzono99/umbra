@@ -4,6 +4,7 @@
 !-----------------------------------------------------------------------
 module u2v_mod
   use umbra_param
+  use text, only : fail
   implicit none
 contains
 
@@ -11,7 +12,6 @@ contains
   ! mass this adds is returned (sum of the density increments over interior cells) so
   ! that a run can report it.
   subroutine u2v(U,V,ix,jx,kx,nfloor,rho_added)
-    use mpi_f08, only : mpi_abort, mpi_comm_world
     integer, intent(in)    :: ix, jx, kx
     real(8), intent(inout) :: U(ix,jx,kx,var1)
     real(8), intent(out)   :: V(ix,jx,kx,var2)
@@ -19,6 +19,7 @@ contains
     real(8), intent(inout) :: rho_added
     integer :: i, j, k, nbad, low
     real(8) :: f1, r, w
+    character(80) :: msg
 
     f1 = gamma - 1.d0;  nbad = 0
     do k=1,kx; do j=1,jx
@@ -39,9 +40,8 @@ contains
     enddo; enddo
 
     if( nbad > 0 ) then
-       write(6,*) 'u2v: non-positive or NaN density/pressure in ', nbad, ' cells'
-       flush(6)
-       call mpi_abort(mpi_comm_world, 2)
+       write(msg,'(a,i0,a)') 'u2v: non-positive or NaN density/pressure in ', nbad, ' cells'
+       call fail(msg)
     endif
 
   contains

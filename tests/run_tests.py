@@ -215,6 +215,22 @@ def symmetry():
     return max(e, f) < 1e-9, f"y: {e:.1e}, z: {f:.1e}"
 
 
+def output():
+    """A standard output that takes nothing for 6 s: the calculation goes on, and no line is lost."""
+    d = ARGS.work / "output"
+    d.mkdir(parents=True, exist_ok=True)
+    steps = 2000   # about 250 kB of lines, more than a pipe holds
+    (d / "input.nml").write_text(nml(dict(grid=box(1, 16), time=dict(tend=1e9, dtout=0.0, step_max=steps, log_every=1),
+                                          problem_type=dict(problem="alfven", axis=1))))
+    with SLOTS:
+        subprocess.run(shlex.split(ARGS.launch.format(n=1)) + ["sh", "-c", f"'{ARGS.exe}' input.nml | (sleep 6; cat) > run.log"],
+                       cwd=d, timeout=600, check=True)
+    lines = (d / "run.log").read_text().splitlines()
+    seen = [int(x.split()[1]) for x in lines if x.startswith(" step")]
+    wall = float(next(x for x in lines if x.startswith(" done:")).split("wall [s]")[1].split()[0])
+    return seen == list(range(steps + 1)) and wall < 3, f"{len(seen)} of {steps + 1} lines, calculation {wall:.2f} s"
+
+
 def checked():
     """The debug build (bounds, floating-point traps) runs the Moon case."""
     if not ARGS.exe_debug.exists():
@@ -223,7 +239,7 @@ def checked():
     return True, "no run-time error"
 
 
-CASES = [loop, alfven, shocktube, decay, uniform, ranks, symmetry, checked]
+CASES = [loop, alfven, shocktube, decay, uniform, ranks, symmetry, output, checked]
 
 
 def guarded(f):
