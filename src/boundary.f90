@@ -7,23 +7,31 @@ module boundary
   use parallel
   use boxes
   implicit none
-  type(plan), private :: ghosts
+  type(plan), private :: ghosts, all_ghosts
   integer, private :: l(3), h(3)             ! first and last cell of the arrays of this rank
 
 contains
 
   subroutine boundary_init()
-    call make_plan(ghosts,b1,b2,b1,b2,ng,n,periodic,ghosts=.true.,corners=.true.)
+    call make_plan(ghosts,b1,b2,b1,b2,ng,n,periodic,ghosts=.true.,sides=1)
+    call make_plan(all_ghosts,b1,b2,b1,b2,ng,n,periodic,ghosts=.true.,sides=3)
     l = b1(:,myrank)-ng;  h = b2(:,myrank)+ng
   end subroutine boundary_init
 
-  ! All ghost cells of the state, edges and corners included.
-  subroutine fill_ghosts(U,ix,jx,kx)
+  ! The ghost cells of the state across the faces of the box. The fluxes do not read those along its edges, which keep
+  ! old values unless edges = .true. (for the snapshots, whose outermost layer has them).
+  subroutine fill_ghosts(U,ix,jx,kx,edges)
     integer, intent(in) :: ix, jx, kx
+    logical, intent(in) :: edges
     real(8), intent(inout) :: U(ix,jx,kx,var1)
     integer :: d
-    call send(ghosts,U,l,h,var1)
-    call receive(ghosts,U,l,h,var1)
+    if( edges ) then
+       call send(all_ghosts,U,l,h,var1)
+       call receive(all_ghosts,U,l,h,var1)
+    else
+       call send(ghosts,U,l,h,var1)
+       call receive(ghosts,U,l,h,var1)
+    endif
     do d=1,3
        if( l(d)+ng == 1 )    call outer(U,ix,jx,kx,d,1,bc_lo(d))
        if( h(d)-ng == n(d) ) call outer(U,ix,jx,kx,d,2,bc_hi(d))

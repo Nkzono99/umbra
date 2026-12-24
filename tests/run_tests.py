@@ -215,6 +215,15 @@ def symmetry():
     return max(e, f) < 1e-9, f"y: {e:.1e}, z: {f:.1e}"
 
 
+def layer():
+    """Periodic box: the outermost layer of a snapshot repeats the cells of the other side, edges and corners too."""
+    s = run("layer", dict(grid=dict(n=[16, 16, 32], lo=[-0.5, -0.5, -1.0], xmax=0.5), time=dict(tend=0.1),
+                          problem_type=dict(problem="loop")), 7)(1)
+    raw = np.asarray(s._data)
+    same = np.array_equal(raw, np.pad(raw[:, 1:-1, 1:-1, 1:-1], ((0, 0), (1, 1), (1, 1), (1, 1)), mode="wrap"))
+    return same, "repeats" if same else "differs"
+
+
 def output():
     """A standard output that takes nothing for 6 s: the calculation goes on, and no line is lost."""
     d = ARGS.work / "output"
@@ -239,7 +248,7 @@ def checked():
     return True, "no run-time error"
 
 
-CASES = [loop, alfven, shocktube, decay, uniform, ranks, symmetry, output, checked]
+CASES = [loop, alfven, shocktube, decay, uniform, ranks, symmetry, layer, output, checked]
 
 
 def guarded(f):

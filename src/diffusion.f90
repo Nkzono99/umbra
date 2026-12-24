@@ -36,9 +36,9 @@ contains
     integer :: i, j, k, d, e(3)
     real(8), allocatable :: mark(:,:,:), s(:,:,:)
     if( crew == 0 ) return
-    call make_plan(fetch, b1,b2,d1,d2,1,n,periodic,ghosts=.false.,corners=.true.)
-    call make_plan(ghosts,d1,d2,d1,d2,1,n,periodic,ghosts=.true., corners=.false.)
-    call make_plan(bring, d1,d2,b1,b2,0,n,periodic,ghosts=.false.,corners=.true.)
+    call make_plan(fetch, b1,b2,d1,d2,1,n,periodic,ghosts=.false.,sides=3)
+    call make_plan(ghosts,d1,d2,d1,d2,1,n,periodic,ghosts=.true., sides=2)
+    call make_plan(bring, d1,d2,b1,b2,0,n,periodic,ghosts=.false.,sides=3)
     l = b1(:,myrank)-ng;  h = b2(:,myrank)+ng
     c1 = max( k1, b1(:,myrank) );  c2 = min( k2, b2(:,myrank) )
     if( any( c1 > c2 ) ) then

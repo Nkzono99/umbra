@@ -27,7 +27,7 @@ program umbra
 
   integer :: ix, jx, kx, m(3), step, n_output, nfloor
   real(8) :: t, dt, dt0, ch, t_output, t_rate, rho_added, wall0
-  logical :: root
+  logical :: root, snapshot
   character(256) :: arg, line   ! line: of the standard output
   real(8), allocatable :: x(:), y(:), z(:)
   real(8), allocatable, dimension(:,:,:,:) :: U, U1, V
@@ -51,14 +51,15 @@ program umbra
 
   x = my_centres(1);  y = my_centres(2);  z = my_centres(3)
   allocate( U(ix,jx,kx,var1), U1(ix,jx,kx,var1), V(ix,jx,kx,var2) )
-  V = 0.d0;  U1 = 0.d0
+  V = 0.d0
   call sweep_init(ix,jx,limiter_type,flux_type,common_bn)
 
   call body_init(body,x,y,z,ix,jx,kx,p_wind)
   call initial_state(U,x,y,z,ix,jx,kx)
   if( problem /= 'decay' ) call body_reset(U,ix,jx,kx)
   call diffusion_init(ix,jx,kx)
-  call fill_ghosts(U,ix,jx,kx)
+  call fill_ghosts(U,ix,jx,kx,edges=.true.)
+  U1 = U   ! u2v wants a state in every ghost cell
 
   t = 0.d0;  nfloor = 0;  rho_added = 0.d0
   call u2v(U,V,ix,jx,kx,nfloor,rho_added)
@@ -70,15 +71,16 @@ program umbra
      n_output = 0;  t_output = -dt0/3.d0
   else
      call read_snapshot(snapshot_name(restart),ix,jx,kx,t,U)
-     call fill_ghosts(U,ix,jx,kx)
+     call fill_ghosts(U,ix,jx,kx,edges=.true.)
      n_output = restart+1;  t_output = -dt0/3.d0 + n_output*dtout
   endif
   t_rate = t;  nfloor = 0;  rho_added = 0.d0;  wall0 = mpi_wtime();  clock0 = wall0;  clock = 0.d0
 
+  snapshot = dtout > 0.d0 .and. t >= t_output
   do step=1,step_max+1
      call u2v(U,V,ix,jx,kx,nfloor,rho_added)
      call lap(c_prim)
-     if( dtout > 0.d0 .and. t >= t_output ) then   ! dtout = 0: no snapshots
+     if( snapshot ) then
         call write_snapshot(snapshot_name(n_output),ix,jx,kx,t,lo,dx,U,V)
         if( root ) then
            write(line,'(a,i6,a,f12.5)') ' output ', n_output, '  t =', t
@@ -102,7 +104,7 @@ program umbra
      endif
      call lap(c_flux)
      call body_reset(U1,ix,jx,kx)
-     call fill_ghosts(U1,ix,jx,kx)
+     call fill_ghosts(U1,ix,jx,kx,edges=.false.)
      call lap(c_ghost)
      call u2v(U1,V,ix,jx,kx,nfloor,rho_added)
      call lap(c_prim)
@@ -116,10 +118,10 @@ program umbra
      call body_reset(U,ix,jx,kx)
      call diffuse(U,eta_body,dt,dx,ix,jx,kx)
      call lap(c_body)
-     call fill_ghosts(U,ix,jx,kx)
-     call lap(c_ghost)
-
      t = t+dt
+     snapshot = dtout > 0.d0 .and. t >= t_output   ! dtout = 0: no snapshots
+     call fill_ghosts(U,ix,jx,kx,edges=snapshot)
+     call lap(c_ghost)
   enddo
 
   if( root ) then

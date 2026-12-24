@@ -23,7 +23,8 @@ module parallel
 
   real(8), allocatable, private :: outbox(:), inbox(:)
   type(mpi_request), allocatable, private :: req(:)
-  integer, private :: nreq = 0
+  integer, allocatable, private :: from(:)   ! the piece of a receive request
+  integer, private :: nreq = 0, nin = 0      ! requests: the first nin receive
 
 contains
 
@@ -38,12 +39,13 @@ contains
   !  Every rank r wants the cells of d1(:,r):d2(:,r) widened by w, and
   !  holds s1(:,r):s2(:,r). Across a periodic side the cells repeat.
   !  ghosts: both sets are the same, so a rank needs none of its own cells.
-  !  corners = .false. leaves out pieces that lie outside in all directions.
+  !  sides: in how many directions at once a piece may lie outside; 1 for
+  !  the cells across the faces, 2 with the edges, 3 with the corners.
   !---------------------------------------------------------------------
-  subroutine make_plan(p,s1,s2,d1,d2,w,n,periodic,ghosts,corners)
+  subroutine make_plan(p,s1,s2,d1,d2,w,n,periodic,ghosts,sides)
     type(plan), intent(out) :: p
-    integer, intent(in) :: s1(3,0:nproc-1), s2(3,0:nproc-1), d1(3,0:nproc-1), d2(3,0:nproc-1), w, n(3)
-    logical, intent(in) :: periodic(3), ghosts, corners
+    integer, intent(in) :: s1(3,0:nproc-1), s2(3,0:nproc-1), d1(3,0:nproc-1), d2(3,0:nproc-1), w, n(3), sides
+    logical, intent(in) :: periodic(3), ghosts
     integer :: t(3), last(3), i, j, k, tag, r
     allocate( p%out(0), p%in(0) )
     last = merge( 1, 0, periodic )
@@ -67,7 +69,7 @@ contains
       if( any( s1(:,from) > s2(:,from) ) .or. any( d1(:,to) > d2(:,to) ) ) return
       a1 = max( s1(:,from)+t, d1(:,to)-w );  a2 = min( s2(:,from)+t, d2(:,to)+w )
       if( any( a1 > a2 ) ) return
-      if( .not. corners .and. all( a1 > d2(:,to) .or. a2 < d1(:,to) ) ) return
+      if( count( a1 > d2(:,to) .or. a2 < d1(:,to) ) > sides ) return
       list = [ list, piece( other, tag, a1+v, a2+v, cells ) ]
       cells = cells + product( a2-a1+1 )
     end subroutine add
@@ -82,15 +84,16 @@ contains
     integer :: i
     call grow( outbox, nv*p%n_out );  call grow( inbox, nv*p%n_in )
     if( allocated(req) ) then
-       if( size(req) < size(p%out)+size(p%in) ) deallocate( req )
+       if( size(req) < size(p%out)+size(p%in) ) deallocate( req, from )
     endif
-    if( .not. allocated(req) ) allocate( req(size(p%out)+size(p%in)) )
+    if( .not. allocated(req) ) allocate( req(size(p%out)+size(p%in)), from(size(p%out)+size(p%in)) )
     nreq = 0
     do i=1,size(p%in)
        if( p%in(i)%rank == myrank ) cycle
-       nreq = nreq+1
+       nreq = nreq+1;  from(nreq) = i
        call mpi_irecv(inbox(nv*p%in(i)%at+1),nv*cells(p%in(i)),mpi_real8,p%in(i)%rank,p%in(i)%tag,mpi_comm_world,req(nreq))
     enddo
+    nin = nreq
     do i=1,size(p%out)
        call pack( outbox(nv*p%out(i)%at+1), A, l, h, nv, p%out(i)%a1, p%out(i)%a2 )
        if( p%out(i)%rank == myrank ) cycle
@@ -103,18 +106,20 @@ contains
     type(plan), intent(in) :: p
     integer, intent(in) :: l(3), h(3), nv
     real(8), intent(inout) :: A(*)
-    integer :: i, j
-    call mpi_waitall(nreq,req,mpi_statuses_ignore)
-    do i=1,size(p%in)
-       if( p%in(i)%rank /= myrank ) then
-          call unpack( inbox(nv*p%in(i)%at+1), A, l, h, nv, p%in(i)%a1, p%in(i)%a2 )
-       else
-          do j=1,size(p%out)
-             if( p%out(j)%rank == myrank .and. p%out(j)%tag == p%in(i)%tag ) &
-                  call unpack( outbox(nv*p%out(j)%at+1), A, l, h, nv, p%in(i)%a1, p%in(i)%a2 )
-          enddo
-       endif
+    integer :: i, j, m
+    do i=1,size(p%in)                            ! from this rank itself
+       if( p%in(i)%rank /= myrank ) cycle
+       do j=1,size(p%out)
+          if( p%out(j)%rank == myrank .and. p%out(j)%tag == p%in(i)%tag ) &
+               call unpack( outbox(nv*p%out(j)%at+1), A, l, h, nv, p%in(i)%a1, p%in(i)%a2 )
+       enddo
     enddo
+    do m=1,nin                                   ! every message as soon as it is there, while it is in the cache
+       call mpi_waitany(nin,req,j,mpi_status_ignore)
+       i = from(j)
+       call unpack( inbox(nv*p%in(i)%at+1), A, l, h, nv, p%in(i)%a1, p%in(i)%a2 )
+    enddo
+    call mpi_waitall(nreq,req,mpi_statuses_ignore)   ! the sends; the receives have ended
   end subroutine receive
 
   pure integer function cells(q)
