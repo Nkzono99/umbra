@@ -36,16 +36,18 @@ contains
     character(*), intent(in) :: filename
     integer, intent(in) :: ix, jx, kx
     real(8), intent(in) :: t, lo(3), dx, U(ix,jx,kx,var1), V(ix,jx,kx,var2)
-    integer :: nf(3), sub(3), fs(3), ms(3), m, i, d
+    integer :: nf(3), sub(3), fs(3), ms(3), m, i, d, err
     type(mpi_file) :: fh
     type(mpi_datatype) :: ftype, mtype
     integer(mpi_offset_kind) :: disp, at
     real(8), allocatable :: c(:)
 
     call local_part(ix,jx,kx,nf,sub,fs,ms)
+    ! An old file goes first. mpi_file_set_size(fh,0) would do, but there all ranks truncate the file
+    ! at once, which took a minute or two now and then on Lustre.
+    if( myrank == 0 ) call mpi_file_delete(filename, mpi_info_null, err)
+    call mpi_barrier(mpi_comm_world)
     call mpi_file_open(mpi_comm_world, filename, mpi_mode_wronly+mpi_mode_create, mpi_info_null, fh)
-    disp = 0
-    call mpi_file_set_size(fh, disp)
     disp = 20 + 8_mpi_offset_kind*sum(nf)
 
     call mpi_type_create_subarray(3,nf,sub,fs,mpi_order_fortran,mpi_real8,ftype)
