@@ -25,28 +25,32 @@ contains
     integer, intent(in) :: ix, jx, kx, d, side
     real(8), intent(inout) :: U(ix,jx,kx,var1)
     character(*), intent(in) :: kind
-    integer :: g, c, m, l
+    integer :: v, i, j, k, a(3), b(3), c(3)
     real(8) :: w(var1)
     if( kind == 'periodic' ) return
     w = wind_state()
-    m = size(U,d)
-    c = merge(ng+1, m-ng, side==1)
-    do l=1,ng
-       g = merge(l, m+1-l, side==1)
-       if( kind == 'outflow' ) then
-          select case(d)
-          case(1); U(g,:,:,:) = U(c,:,:,:)
-          case(2); U(:,g,:,:) = U(:,c,:,:)
-          case(3); U(:,:,g,:) = U(:,:,c,:)
-          end select
+    a = 1;  b = (/ix,jx,kx/)
+    c = merge( ng+1, b-ng, side==1 )              ! the last interior layer
+    if( side == 1 ) then
+       b(d) = ng
+    else
+       a(d) = b(d)-ng+1
+    endif
+    do v=1,var1; do k=a(3),b(3); do j=a(2),b(2)
+       if( kind /= 'outflow' ) then
+          do i=a(1),b(1)
+             U(i,j,k,v) = w(v)
+          enddo
+       elseif( d == 1 ) then
+          do i=a(1),b(1)
+             U(i,j,k,v) = U(c(1),j,k,v)
+          enddo
        else
-          select case(d)
-          case(1); U(g,:,:,:) = spread(spread(w,1,jx),2,kx)
-          case(2); U(:,g,:,:) = spread(spread(w,1,ix),2,kx)
-          case(3); U(:,:,g,:) = spread(spread(w,1,ix),2,jx)
-          end select
+          do i=a(1),b(1)
+             U(i,j,k,v) = U(i,merge(c(2),j,d==2),merge(c(3),k,d==3),v)
+          enddo
        endif
-    enddo
+    enddo; enddo; enddo
   end subroutine outer
 
   pure function wind_state() result(w)

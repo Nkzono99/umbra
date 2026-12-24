@@ -10,7 +10,8 @@ OPT   = -O3 -march=native -fopenmp-simd -ffree-line-length-none
 DBG   = -O0 -g -fcheck=all -Wall -Wno-unused-dummy-argument -ffpe-trap=invalid,zero -ffree-line-length-none
 MODF  = -J
 else
-OPT   = -O3 -xHost -qopt-zmm-usage=high -qopenmp-simd -heap-arrays -fp-model precise
+# -ftz: numbers below 1e-308, left by waves that fade ahead of their front, cost about 100 cycles each
+OPT   = -O3 -xHost -qopt-zmm-usage=high -qopenmp-simd -heap-arrays -fp-model precise -ftz
 DBG   = -O0 -g -check all,nouninit -traceback -warn all,noexternals -fpe0 -heap-arrays
 MODF  = -module 
 endif
