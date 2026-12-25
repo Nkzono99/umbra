@@ -9,15 +9,14 @@
 module problems
   use umbra_param
   use config
-  use body_mod, only : solid, body_rows
+  use grid
+  use text, only : fail
   implicit none
   real(8), parameter, private :: pi = 4.d0*atan(1.d0)
 
 contains
 
-  subroutine initial_state(U,x,y,z,ix,jx,kx)
-    integer, intent(in) :: ix, jx, kx
-    real(8), intent(in) :: x(ix), y(jx), z(kx)
+  subroutine initial_state(U)
     real(8), intent(out) :: U(ix,jx,kx,var1)
     integer :: i, j, k, p, q
     real(8) :: v(3), B(3), r, pg, s, fx, fz, h, c(3)
@@ -50,7 +49,6 @@ contains
           v(p) = B(p);               v(q) = B(q)      ! travels towards -axis at unit speed
        case('decay')
           B(p) = sin(2*pi*s);  B(q) = cos(2*pi*s)
-          solid(i,j,k) = .true.
        case default
           call fail('unknown problem '//trim(problem))
        end select
@@ -60,7 +58,6 @@ contains
        U(i,j,k,ps)    = 0.d0
        U(i,j,k,en)    = 0.5d0*( r*dot_product(v,v) + dot_product(B,B) ) + (1.d0/(gamma-1.d0))*pg
     enddo; enddo; enddo
-    call body_rows(ix,jx,kx)
   end subroutine initial_state
 
   pure real(8) function loop_a(xx,yy,zz)

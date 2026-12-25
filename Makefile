@@ -23,7 +23,7 @@ B      = build
 FFLAGS ?= $(OPT)
 endif
 
-SRC = text param parallel config u2v set_dt limiter flux_solver body sweep boxes boundary diffusion problems output umbra
+SRC = text param parallel config boxes grid u2v set_dt limiter flux_solver body sweep boundary diffusion problems output umbra
 OBJ = $(SRC:%=$(B)/%.o) $(B)/text_c.o $(B)/file_c.o
 
 $(B)/umbra: $(OBJ)
@@ -39,14 +39,18 @@ $(B):
 	mkdir -p $@
 
 # module dependencies
-$(B)/config.o $(B)/u2v.o: $(B)/text.o
-$(B)/parallel.o $(B)/u2v.o $(B)/set_dt.o $(B)/flux_solver.o $(B)/body.o: $(B)/param.o
-$(B)/sweep.o: $(B)/param.o $(B)/limiter.o $(B)/flux_solver.o $(B)/body.o
-$(B)/boxes.o: $(B)/config.o $(B)/parallel.o
-$(B)/boundary.o: $(B)/param.o $(B)/config.o $(B)/parallel.o $(B)/boxes.o
-$(B)/diffusion.o: $(B)/param.o $(B)/parallel.o $(B)/boxes.o $(B)/body.o
-$(B)/problems.o: $(B)/param.o $(B)/config.o $(B)/body.o
-$(B)/output.o: $(B)/param.o $(B)/config.o $(B)/parallel.o $(B)/boxes.o
+$(B)/config.o: $(B)/text.o
+$(B)/flux_solver.o: $(B)/param.o
+$(B)/boxes.o: $(B)/text.o $(B)/config.o $(B)/parallel.o
+$(B)/grid.o: $(B)/param.o $(B)/config.o $(B)/parallel.o $(B)/boxes.o
+$(B)/u2v.o: $(B)/param.o $(B)/grid.o $(B)/text.o
+$(B)/set_dt.o: $(B)/param.o $(B)/grid.o
+$(B)/body.o: $(B)/param.o $(B)/config.o $(B)/grid.o
+$(B)/sweep.o: $(B)/param.o $(B)/config.o $(B)/grid.o $(B)/limiter.o $(B)/flux_solver.o $(B)/body.o
+$(B)/boundary.o: $(B)/param.o $(B)/config.o $(B)/parallel.o $(B)/boxes.o $(B)/grid.o
+$(B)/diffusion.o: $(B)/param.o $(B)/parallel.o $(B)/boxes.o $(B)/grid.o $(B)/body.o
+$(B)/problems.o: $(B)/param.o $(B)/config.o $(B)/grid.o $(B)/text.o
+$(B)/output.o: $(B)/param.o $(B)/config.o $(B)/parallel.o $(B)/boxes.o $(B)/grid.o $(B)/text.o
 $(B)/umbra.o: $(filter-out $(B)/umbra.o,$(OBJ))
 
 .PHONY: clean

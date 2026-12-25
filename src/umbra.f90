@@ -15,6 +15,7 @@ program umbra
   use config
   use parallel
   use boxes
+  use grid
   use boundary
   use body_mod
   use diffusion
@@ -25,11 +26,10 @@ program umbra
   use sweep
   implicit none
 
-  integer :: ix, jx, kx, m(3), step, n_output, nfloor
+  integer :: step, n_output, nfloor
   real(8) :: t, dt, dt0, ch, t_output, t_rate, rho_added, wall0
   logical :: root, snapshot, busy   ! busy: a rank still writes a snapshot
   character(256) :: arg, line   ! line: of the standard output
-  real(8), allocatable :: x(:), y(:), z(:)
   real(8), allocatable, dimension(:,:,:,:) :: U, U1, V
 
   ! where the time goes, per rank
@@ -45,24 +45,21 @@ program umbra
   call set_param(gamma_gas, rho_min, p_min)
 
   call divide_domain()
+  call grid_init()
   call boundary_init()
-  m = b2(:,myrank)-b1(:,myrank)+1 + 2*ng
-  ix = m(1);  jx = m(2);  kx = m(3)
-
-  x = my_centres(1);  y = my_centres(2);  z = my_centres(3)
   allocate( U(ix,jx,kx,var1), U1(ix,jx,kx,var1), V(ix,jx,kx,var2) )
   V = 0.d0
-  call sweep_init(ix,jx,limiter_type,flux_type,common_bn)
+  call sweep_init(limiter_type,flux_type,common_bn)
 
-  call body_init(body,x,y,z,ix,jx,kx,p_wind)
-  call initial_state(U,x,y,z,ix,jx,kx)
-  if( problem /= 'decay' ) call body_reset(U,ix,jx,kx)
-  call diffusion_init(ix,jx,kx)
-  call fill_ghosts(U,ix,jx,kx,edges=.true.)
+  call body_init()
+  call initial_state(U)
+  if( .not. all_solid ) call body_reset(U)
+  call diffusion_init()
+  call fill_ghosts(U,edges=.true.)
   U1 = U   ! u2v wants a state in every ghost cell
 
   t = 0.d0;  nfloor = 0;  rho_added = 0.d0
-  call u2v(U,V,ix,jx,kx,nfloor,rho_added)
+  call u2v(U,V,nfloor,rho_added)
   call new_dt()
   dt0 = dt   ! sets the output times, also after a restart
   if( root ) call print_header()
@@ -71,18 +68,18 @@ program umbra
      n_output = 0;  t_output = -dt0/3.d0
   else
      call read_snapshot(snapshot_name(restart),ix,jx,kx,t,U)
-     call fill_ghosts(U,ix,jx,kx,edges=.true.)
+     call fill_ghosts(U,edges=.true.)
      n_output = restart+1;  t_output = -dt0/3.d0 + n_output*dtout
   endif
   t_rate = t;  nfloor = 0;  rho_added = 0.d0;  wall0 = mpi_wtime();  clock0 = wall0;  clock = 0.d0
 
   snapshot = dtout > 0.d0 .and. t >= t_output
   do step=1,step_max+1
-     call u2v(U,V,ix,jx,kx,nfloor,rho_added)
+     call u2v(U,V,nfloor,rho_added)
      call lap(c_prim)
      if( snapshot ) then
         write(line,'(a,i6,a,f12.5)') ' output ', n_output, '  t =', t
-        call write_snapshot(snapshot_name(n_output),line,ix,jx,kx,t,lo,dx,U,V)
+        call write_snapshot(snapshot_name(n_output),line,ix,jx,kx,t,U,V)
         n_output = n_output+1;  t_output = -dt0/3.d0 + n_output*dtout
         call lap(c_file)
      endif
@@ -97,29 +94,29 @@ program umbra
 
      ! two stages: U1 from U, then U from both
      if( time_type == 0 ) then
-        call stage(U1,U,V,0.d0,1.d0,dt/dx,ch,dx,ix,jx,kx)
+        call stage(U1,U,V,0.d0,1.d0,dt/dx,ch)
      else
-        call stage(U1,U,V,0.d0,1.d0,0.5d0*dt/dx,ch,dx,ix,jx,kx)
+        call stage(U1,U,V,0.d0,1.d0,0.5d0*dt/dx,ch)
      endif
      call lap(c_flux)
-     call body_reset(U1,ix,jx,kx)
-     call fill_ghosts(U1,ix,jx,kx,edges=.false.)
+     call body_reset(U1)
+     call fill_ghosts(U1,edges=.false.)
      call lap(c_ghost)
-     call u2v(U1,V,ix,jx,kx,nfloor,rho_added)
+     call u2v(U1,V,nfloor,rho_added)
      call lap(c_prim)
      if( time_type == 0 ) then
-        call stage(U,U1,V,0.5d0,0.5d0,0.5d0*dt/dx,ch,dx,ix,jx,kx)
+        call stage(U,U1,V,0.5d0,0.5d0,0.5d0*dt/dx,ch)
      else
-        call stage(U,U1,V,1.d0,0.d0,dt/dx,ch,dx,ix,jx,kx)
+        call stage(U,U1,V,1.d0,0.d0,dt/dx,ch)
      endif
      call damp_psi()
      call lap(c_flux)
-     call body_reset(U,ix,jx,kx)
-     call diffuse(U,eta_body,dt,dx,ix,jx,kx)
+     call body_reset(U)
+     call diffuse(U,eta_body,dt,dx)
      call lap(c_body)
      t = t+dt
      snapshot = dtout > 0.d0 .and. t >= t_output   ! dtout = 0: no snapshots
-     call fill_ghosts(U,ix,jx,kx,edges=snapshot)
+     call fill_ghosts(U,edges=snapshot)
      call lap(c_ghost)
   enddo
   call end_snapshot()
@@ -136,15 +133,6 @@ program umbra
 
 contains
 
-  ! Cell centres i1:i2 in direction d, the values written to the snapshots; from -1 to n+2.
-  function centres(d,i1,i2) result(c)
-    integer, intent(in) :: d, i1, i2
-    real(8) :: c(i1:i2), g(-1:n(d)+2)
-    g(0:n(d)+1) = coordinates(n(d)+2,lo(d),dx)
-    g(-1) = g(0)-dx;  g(n(d)+2) = g(n(d)+1)+dx
-    c = g(i1:i2)
-  end function centres
-
   ! Where the body is, and with that the boxes of all ranks.
   subroutine divide_domain()
     logical, allocatable :: inside(:,:,:)
@@ -154,7 +142,7 @@ contains
     allocate( xg(-1:n(1)+2), yg(-1:n(2)+2), zg(-1:n(3)+2) )
     xg = centres(1,-1,n(1)+2);  yg = centres(2,-1,n(2)+2);  zg = centres(3,-1,n(3)+2)
     g1 = 1;  g2 = 0;  s = 0
-    if( problem == 'decay' ) then                ! solid everywhere
+    if( all_solid ) then
        g1 = 0;  g2 = n+1
        s = stages_for(cfl*dx,eta_body,dx)
     elseif( body ) then
@@ -173,7 +161,7 @@ contains
     allocate( inside(g1(1):g2(1),g1(2):g2(2),g1(3):g2(3)) )
     if( root ) then
        do k=g1(3),g2(3); do j=g1(2),g2(2)
-          inside(:,j,k) = in_body(xg(g1(1):g2(1)),yg(j),zg(k)) .or. problem == 'decay'
+          inside(:,j,k) = in_body(xg(g1(1):g2(1)),yg(j),zg(k)) .or. all_solid
        enddo; enddo
     endif
     call make_boxes(inside,g1,g2,s)
@@ -192,21 +180,15 @@ contains
     enddo
   end subroutine extent
 
-  function my_centres(d) result(c)
-    integer, intent(in) :: d
-    real(8), allocatable :: c(:)
-    c = centres(d,b1(d,myrank)-ng,b2(d,myrank)+ng)
-  end function my_centres
-
   subroutine new_dt()
     real(8), parameter :: dtmin = 1.d-7
     real(8) :: s(2)
-    s = (/ fastest(U,V,solid,ix,jx,kx), dble(file_busy()) /)
+    s = (/ fastest(U,V,solid), dble(file_busy()) /)
     call lap(c_prim)
     call mpi_allreduce(mpi_in_place,s,2,mpi_real8,mpi_max,mpi_comm_world)
     ch = s(1);  busy = s(2) > 0.d0
     dt = cfl*dx/ch
-    if( problem == 'decay' ) then   ! no waves in a box of solid cells
+    if( all_solid ) then            ! no waves
        dt = cfl*dx;  ch = 1.d0
     elseif( dt < dtmin ) then
        call fail('the time step fell below 1e-7')

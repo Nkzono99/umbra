@@ -7,6 +7,8 @@
 !-----------------------------------------------------------------------
 module sweep
   use umbra_param
+  use config, only : dx
+  use grid, only : ix, jx, kx
   use limiter_mod
   use flux_solver_mod
   use body_mod, only : has_solid, touches, open_faces, surface_states, surface_flux, absorbed
@@ -18,8 +20,8 @@ module sweep
 
 contains
 
-  subroutine sweep_init(ix,jx,limiter_in,flux_in,common_in)
-    integer, intent(in) :: ix, jx, limiter_in, flux_in
+  subroutine sweep_init(limiter_in,flux_in,common_in)
+    integer, intent(in) :: limiter_in, flux_in
     logical, intent(in) :: common_in
     limiter_type = limiter_in;  flux_type = flux_in;  common_bn = common_in
     allocate( lo(ix,var1), hi(ix,var1), G(ix,var1), Ly(ix,var1,0:1), Gy(ix,var1,0:1) )
@@ -28,10 +30,9 @@ contains
   end subroutine sweep_init
 
   !  Q <- a Q + b W + c dx dW/dt, the change of W from its fluxes; V: primitive variables of W.
-  subroutine stage(Q,W,V,a,b,c,ch,dx,ix,jx,kx)
-    integer, intent(in) :: ix, jx, kx
+  subroutine stage(Q,W,V,a,b,c,ch)
     real(8), intent(inout) :: Q(ix,jx,kx,var1)
-    real(8), intent(in)    :: W(ix,jx,kx,var1), V(ix,jx,kx,var2), a, b, c, ch, dx
+    real(8), intent(in)    :: W(ix,jx,kx,var1), V(ix,jx,kx,var2), a, b, c, ch
     integer :: i, j, k, m, i1, i2, p
 
     i1 = ng+1;  i2 = ix-ng
@@ -103,7 +104,7 @@ contains
               lo(n1,m), HH(n1,m), limiter_type )
       enddo
       if( has_solid ) then
-         if( touches(j,k,dir) ) call surface_states(lo,HH,W,V,ix,jx,kx,j,k,dir)
+         if( touches(j,k,dir) ) call surface_states(lo,HH,W,V,j,k,dir)
       endif
     end subroutine cell
 
@@ -122,7 +123,7 @@ contains
             a = open_faces%a(n)
             call flux_row(F(a,1),LL(a,1),lo(a+d,1),ix,open_faces%b(n)-a+1,dir,flux_type)
          enddo
-         call surface_flux(F,W,V,ix,jx,kx,j,k,dir,dx)
+         call surface_flux(F,W,V,j,k,dir)
       else
          call flux_row(F(f1,1),LL(f1,1),lo(f1+d,1),ix,f2-f1+1,dir,flux_type)
       endif

@@ -16,7 +16,8 @@
 !  the work. The result of the simulation does not depend on them.
 !-----------------------------------------------------------------------
 module boxes
-  use config, only : n, np, fail, bc_lo
+  use config, only : n, np, bc_lo
+  use text, only : fail
   use parallel
   implicit none
   integer, allocatable :: b1(:,:), b2(:,:)   ! first and last cell of every rank: plasma (3,0:nproc-1)

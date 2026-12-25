@@ -4,6 +4,7 @@
 !-----------------------------------------------------------------------
 module u2v_mod
   use umbra_param
+  use grid, only : ix, jx, kx
   use text, only : fail
   implicit none
 contains
@@ -11,8 +12,7 @@ contains
   ! Cells below the floors are raised to them in U as well, keeping the velocity; the
   ! mass this adds is returned (sum of the density increments over interior cells) so
   ! that a run can report it.
-  subroutine u2v(U,V,ix,jx,kx,nfloor,rho_added)
-    integer, intent(in)    :: ix, jx, kx
+  subroutine u2v(U,V,nfloor,rho_added)
     real(8), intent(inout) :: U(ix,jx,kx,var1)
     real(8), intent(out)   :: V(ix,jx,kx,var2)
     integer, intent(inout) :: nfloor

@@ -12,6 +12,8 @@
 !-----------------------------------------------------------------------
 module body_mod
   use umbra_param
+  use config, only : body, all_solid, p_wind, dx
+  use grid, only : ix, jx, kx, x, y, z
   implicit none
   logical, allocatable :: solid(:,:,:)
   logical :: has_solid = .false.          ! some cell of this rank (ghosts included) is solid
@@ -34,26 +36,22 @@ contains
     in_body = x**2 + y**2 + z**2 < 1.d0
   end function in_body
 
-  subroutine body_init(on,x,y,z,ix,jx,kx,p_ref)
-    logical, intent(in) :: on
-    integer, intent(in) :: ix, jx, kx
-    real(8), intent(in) :: x(ix), y(jx), z(kx), p_ref
+  subroutine body_init()
     integer :: i, j, k
     allocate( solid(ix,jx,kx), touches(jx,kx,3) )
-    solid = .false.
-    if( on ) then
+    solid = all_solid
+    if( body .and. .not. all_solid ) then
        do k=1,kx; do j=1,jx; do i=1,ix
           solid(i,j,k) = in_body(x(i),y(j),z(k))
        enddo; enddo; enddo
     endif
-    call body_rows(ix,jx,kx)
+    call find_surface()
     rho_in = max( rho_floor, 1.d-3 )
-    p_in   = max( 2.d0*p_floor, 1.d-3*p_ref )  ! above the floor by more than round-off
+    p_in   = max( 2.d0*p_floor, 1.d-3*p_wind )  ! above the floor by more than round-off
   end subroutine body_init
 
-  ! What the solver needs to know after a change of solid.
-  subroutine body_rows(ix,jx,kx)
-    integer, intent(in) :: ix, jx, kx
+  ! The rows, faces and cells that the solver treats apart.
+  subroutine find_surface()
     integer :: i, j, k, dir, e(3), f1, f2
     logical, dimension(ix) :: near, sl, sr
     has_solid = any(solid)
@@ -124,11 +122,10 @@ contains
       q%last(j,k,dir) = q%n
     end subroutine add
 
-  end subroutine body_rows
+  end subroutine find_surface
 
   ! Solid cells hold only the magnetic field and psi.
-  subroutine body_reset(U,ix,jx,kx)
-    integer, intent(in) :: ix, jx, kx
+  subroutine body_reset(U)
     real(8), intent(inout) :: U(ix,jx,kx,var1)
     integer :: i, j, k
     if( .not. has_solid ) return
@@ -144,8 +141,8 @@ contains
   end subroutine body_reset
 
   ! First-order face values in the cells i = 2:ix-1 of a row that touch the surface in dir.
-  subroutine surface_states(lo,hi,U,V,ix,jx,kx,j,k,dir)
-    integer, intent(in) :: ix, jx, kx, j, k, dir
+  subroutine surface_states(lo,hi,U,V,j,k,dir)
+    integer, intent(in) :: j, k, dir
     real(8), intent(inout) :: lo(ix,var1), hi(ix,var1)
     real(8), intent(in)    :: U(ix,jx,kx,var1), V(ix,jx,kx,var2)
     integer :: i, m, n
@@ -167,10 +164,10 @@ contains
 
   ! The fluxes of a row through its high faces inside the body and on the surface.
   ! F(bn) and F(ps) stay those of the GLM system.
-  subroutine surface_flux(F,U,V,ix,jx,kx,j,k,dir,dx)
-    integer, intent(in) :: ix, jx, kx, j, k, dir
+  subroutine surface_flux(F,U,V,j,k,dir)
+    integer, intent(in) :: j, k, dir
     real(8), intent(inout) :: F(ix,var1)
-    real(8), intent(in)    :: U(ix,jx,kx,var1), V(ix,jx,kx,var2), dx
+    real(8), intent(in)    :: U(ix,jx,kx,var1), V(ix,jx,kx,var2)
     integer :: i, n, m, e(3), a(3), b(3), bn
     real(8) :: s
     e = 0;  e(dir) = 1;  bn = bx+dir-1

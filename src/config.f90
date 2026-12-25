@@ -8,6 +8,7 @@
 module config
   use text, only : fail
   implicit none
+  private :: fail
 
   ! &grid
   integer :: n(3)  = (/64, 64, 64/)      ! interior cells of the whole domain
@@ -44,7 +45,8 @@ module config
   real(8) :: rm_body = 0.05d0            ! U R / eta inside the body
 
   ! derived
-  real(8) :: dx, p_wind = 1.d0, b_wind(3) = 0.d0, eta_body = 0.d0, eta_gas = 0.d0
+  real(8) :: dx, p_wind = 1.d0, b_wind(3) = 0.d0, eta_body = 0.d0
+  logical :: all_solid = .false.         ! the body fills the domain: no plasma, only the diffusion of B
 
 contains
 
@@ -90,7 +92,8 @@ contains
        if( rm_body <= 0.d0 ) call fail('rm_body must be positive')
        eta_body = 1.d0 / rm_body
     endif
-    if( problem == 'decay' ) eta_body = 1.d0 / rm_body
+    all_solid = problem == 'decay'
+    if( all_solid ) eta_body = 1.d0 / rm_body
 
   contains
 

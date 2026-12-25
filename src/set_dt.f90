@@ -4,11 +4,11 @@
 !-----------------------------------------------------------------------
 module set_dt_mod
   use umbra_param
+  use grid, only : ix, jx, kx
   implicit none
 contains
 
-  real(8) function fastest(U,V,solid,ix,jx,kx) result(vmax)
-    integer, intent(in) :: ix, jx, kx
+  real(8) function fastest(U,V,solid) result(vmax)
     real(8), intent(in) :: U(ix,jx,kx,var1), V(ix,jx,kx,var2)
     logical, intent(in) :: solid(ix,jx,kx)  ! cells of the body carry no plasma waves
     integer :: i, j, k

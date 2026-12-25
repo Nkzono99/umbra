@@ -16,8 +16,9 @@ module output
   use umbra_param
   use parallel
   use boxes, only : b1, b2
-  use config, only : n, fail
-  use text, only : say
+  use config, only : n
+  use grid, only : centres
+  use text, only : say, fail
   implicit none
   integer, parameter, private :: per_node = 16   ! keepers on a node, at most
   logical, protected :: writing = .false.    ! a snapshot is on its way to the disks, on any rank
@@ -69,10 +70,10 @@ contains
   end subroutine local_part
 
   ! Returns when the planes are with their keepers. note: a line for the log when the file is complete.
-  subroutine write_snapshot(filename,note,ix,jx,kx,t,lo,dx,U,V)
+  subroutine write_snapshot(filename,note,ix,jx,kx,t,U,V)
     character(*), intent(in) :: filename, note
     integer, intent(in) :: ix, jx, kx
-    real(8), intent(in) :: t, lo(3), dx, U(ix,jx,kx,var1), V(ix,jx,kx,var2)
+    real(8), intent(in) :: t, U(ix,jx,kx,var1), V(ix,jx,kx,var2)
     integer :: nf(3), m, r, w, me, nreq, p1, p2, unit, err
     type(mpi_request), allocatable :: req(:)
     type(c_ptr) :: here
@@ -114,8 +115,8 @@ contains
     call mpi_comm_rank(node,r)
     if( r == 0 ) then
        allocate( head(0) )
-       if( myrank == 0 ) head = [ transfer(t,head), transfer(nf,head), transfer(coordinates(nf(1),lo(1),dx),head), &
-            transfer(coordinates(nf(2),lo(2),dx),head), transfer(coordinates(nf(3),lo(3),dx),head) ]
+       if( myrank == 0 ) head = [ transfer(t,head), transfer(nf,head), &
+            transfer(centres(1,0,n(1)+1),head), transfer(centres(2,0,n(2)+1),head), transfer(centres(3,0,n(3)+1),head) ]
        p1 = first(ours(1));  p2 = first(ours(2)+1)-1
        call mpi_win_shared_query(win,mpi_proc_null,bytes,unit,here)     ! where the first of them begins
        call file_begin(trim(filename)//'.part'//c_null_char, head, size(head,kind=int64), &
@@ -230,17 +231,5 @@ contains
     call mpi_type_free(ftype)
     call mpi_file_close(fh)
   end subroutine read_snapshot
-
-  ! Cell centres including one ghost cell on each side, summed as OpenMHD does.
-  pure function coordinates(m,lo,dx) result(c)
-    integer, intent(in) :: m
-    real(8), intent(in) :: lo, dx
-    real(8) :: c(m)
-    integer :: i
-    c(1) = lo - dx/2
-    do i=2,m
-       c(i) = c(i-1) + dx
-    enddo
-  end function coordinates
 
 end module output

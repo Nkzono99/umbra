@@ -15,10 +15,10 @@ module diffusion
   use umbra_param
   use parallel
   use boxes
+  use grid, only : ix, jx, kx, low, high
   use body_mod, only : solid
   implicit none
   type(plan), private :: fetch, ghosts, bring   ! B with ghost cells to the crew; among the crew; back
-  integer, private :: l(3), h(3)       ! arrays of the plasma on this rank, with ghost cells
   integer, private :: c1(3), c2(3)     ! cells of this rank that the diffusion changes, in its plasma box
   integer, private :: a1(3), a2(3)     ! cells it computes for the diffusion
   integer, private :: g1(3), g2(3)     ! the same with one layer of ghost cells
@@ -31,15 +31,13 @@ module diffusion
 
 contains
 
-  subroutine diffusion_init(ix,jx,kx)
-    integer, intent(in) :: ix, jx, kx
+  subroutine diffusion_init()
     integer :: i, j, k, d, e(3)
     real(8), allocatable :: mark(:,:,:), s(:,:,:)
     if( crew == 0 ) return
     call make_plan(fetch, b1,b2,d1,d2,1,n,periodic,ghosts=.false.,sides=3)
     call make_plan(ghosts,d1,d2,d1,d2,1,n,periodic,ghosts=.true., sides=2)
     call make_plan(bring, d1,d2,b1,b2,0,n,periodic,ghosts=.false.,sides=3)
-    l = b1(:,myrank)-ng;  h = b2(:,myrank)+ng
     c1 = max( k1, b1(:,myrank) );  c2 = min( k2, b2(:,myrank) )
     if( any( c1 > c2 ) ) then
        c1 = 1;  c2 = 0
@@ -55,7 +53,7 @@ contains
 
     allocate( mark(ix,jx,kx), s(g1(1):g2(1),g1(2):g2(2),g1(3):g2(3)) )
     mark = merge( 1.d0, 0.d0, solid );  s = 0.d0
-    call send(fetch,mark,l,h,1)
+    call send(fetch,mark,low,high,1)
     call receive(fetch,s,g1,g2,1)
     do d=1,3                                     ! eta/eta_body on the high face of a cell
        e = 0;  e(d) = 1
@@ -81,8 +79,7 @@ contains
   end function stages_for
 
   ! The ghost cells of U are out of date afterwards; those of B need not be valid before.
-  subroutine diffuse(U,eta,dt,dx,ix,jx,kx)
-    integer, intent(in) :: ix, jx, kx
+  subroutine diffuse(U,eta,dt,dx)
     real(8), intent(inout) :: U(ix,jx,kx,var1)
     real(8), intent(in) :: eta, dt, dx
     real(8) :: w1, mu, nu, c
@@ -93,7 +90,7 @@ contains
     s = stages
     w1 = 2.d0 / dble( s*s + s )
 
-    call send(fetch,U(1,1,1,bx),l,h,3)
+    call send(fetch,U(1,1,1,bx),low,high,3)
     call receive(fetch,Y0,g1,g2,3)
     if( all( a1 <= a2 ) ) then
        do v=1,3; do k=g1(3),g2(3); do j=g1(2),g2(2); do i=g1(1),g2(1)
@@ -126,7 +123,7 @@ contains
     call send(bring,change,a1,a2,4)
     call receive(bring,news,c1,c2,4)
 
-    o = 1-l                                      ! from the indices of the domain to those of U
+    o = 1-low                                    ! from the indices of the domain to those of U
     do k=c1(3),c2(3); do j=c1(2),c2(2)
        do v=1,3
           do i=c1(1),c2(1)
