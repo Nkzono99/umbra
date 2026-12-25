@@ -15,7 +15,7 @@ module output
   use, intrinsic :: iso_fortran_env, only : int8, int64
   use umbra_param
   use parallel
-  use boxes, only : b1, b2
+  use boxes, only : box1, box2
   use config, only : n, outdir
   use grid, only : ix, jx, kx, low, centres
   use text, only : say, fail
@@ -64,8 +64,8 @@ contains
   pure subroutine file_part(r,a1,a2)
     integer, intent(in) :: r
     integer, intent(out) :: a1(3), a2(3)
-    a1 = merge( 1,   b1(:,r)+1, b1(:,r) == 1 )
-    a2 = merge( n+2, b2(:,r)+1, b2(:,r) == n )
+    a1 = merge( 1,   box1(:,r)+1, box1(:,r) == 1 )
+    a2 = merge( n+2, box2(:,r)+1, box2(:,r) == n )
   end subroutine file_part
 
   ! Returns when the planes are with their keepers.

@@ -23,7 +23,7 @@ B      = build
 FFLAGS ?= $(OPT)
 endif
 
-SRC = text param parallel config boxes grid u2v set_dt limiter flux_solver body sweep boundary diffusion domain problems output stopwatch umbra
+SRC = text param parallel config bisection boxes grid u2v set_dt limiter flux_solver body sweep boundary diffusion domain problems output stopwatch umbra
 OBJ = $(SRC:%=$(B)/%.o) $(B)/text_c.o $(B)/file_c.o
 
 $(B)/umbra: $(OBJ)
@@ -41,7 +41,7 @@ $(B):
 # module dependencies
 $(B)/config.o: $(B)/text.o
 $(B)/flux_solver.o: $(B)/param.o
-$(B)/boxes.o: $(B)/text.o $(B)/config.o $(B)/parallel.o
+$(B)/boxes.o: $(B)/text.o $(B)/config.o $(B)/parallel.o $(B)/bisection.o
 $(B)/grid.o: $(B)/param.o $(B)/config.o $(B)/parallel.o $(B)/boxes.o
 $(B)/u2v.o: $(B)/param.o $(B)/grid.o $(B)/text.o
 $(B)/set_dt.o: $(B)/param.o $(B)/grid.o

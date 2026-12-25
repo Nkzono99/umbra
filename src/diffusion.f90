@@ -35,14 +35,14 @@ contains
     integer :: i, j, k, d, e(3)
     real(8), allocatable :: mark(:,:,:), s(:,:,:)
     if( crew == 0 ) return
-    call make_plan(fetch, b1,b2,d1,d2,1,n,periodic,ghosts=.false.,sides=3)
-    call make_plan(ghosts,d1,d2,d1,d2,1,n,periodic,ghosts=.true., sides=2)
-    call make_plan(bring, d1,d2,b1,b2,0,n,periodic,ghosts=.false.,sides=3)
-    c1 = max( k1, b1(:,myrank) );  c2 = min( k2, b2(:,myrank) )
+    call make_plan(fetch, box1,box2,dbox1,dbox2,1,n,periodic,ghosts=.false.,sides=3)
+    call make_plan(ghosts,dbox1,dbox2,dbox1,dbox2,1,n,periodic,ghosts=.true., sides=2)
+    call make_plan(bring, dbox1,dbox2,box1,box2,0,n,periodic,ghosts=.false.,sides=3)
+    c1 = max( core1, box1(:,myrank) );  c2 = min( core2, box2(:,myrank) )
     if( any( c1 > c2 ) ) then
        c1 = 1;  c2 = 0
     endif
-    a1 = d1(:,myrank);  a2 = d2(:,myrank);  g1 = a1-1;  g2 = a2+1
+    a1 = dbox1(:,myrank);  a2 = dbox2(:,myrank);  g1 = a1-1;  g2 = a2+1
     allocate( w(g1(1):g2(1),g1(2):g2(2),g1(3):g2(3),3) )
     allocate( Y0, Y1, Y2, mold=w )
     allocate( change(a1(1):a2(1),a1(2):a2(2),a1(3):a2(3),4), news(c1(1):c2(1),c1(2):c2(2),c1(3):c2(3),4) )

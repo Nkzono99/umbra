@@ -15,7 +15,7 @@ program umbra
   use text
   use config
   use parallel
-  use boxes, only : b1, b2, crew
+  use boxes, only : box1, box2, crew
   use grid
   use domain
   use boundary
@@ -173,7 +173,7 @@ contains
 
   subroutine print_header()
     integer :: cells_of(0:nproc-1)
-    cells_of = product( b2-b1+1, 1 )
+    cells_of = product( box2-box1+1, 1 )
     call say(' UMBRA (derived from OpenMHD; GPLv3)')
     write(line,'(a,3i6,a,es11.4)') ' cells', n, '   dx', dx
     call say(line)

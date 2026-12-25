@@ -13,8 +13,8 @@ module boundary
 contains
 
   subroutine boundary_init()
-    call make_plan(ghosts,b1,b2,b1,b2,ng,n,periodic,ghosts=.true.,sides=1)
-    call make_plan(all_ghosts,b1,b2,b1,b2,ng,n,periodic,ghosts=.true.,sides=3)
+    call make_plan(ghosts,box1,box2,box1,box2,ng,n,periodic,ghosts=.true.,sides=1)
+    call make_plan(all_ghosts,box1,box2,box1,box2,ng,n,periodic,ghosts=.true.,sides=3)
   end subroutine boundary_init
 
   ! The ghost cells of the state across the faces of the box. The fluxes do not read those along its edges, which keep
