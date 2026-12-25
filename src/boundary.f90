@@ -5,7 +5,7 @@ module boundary
   use umbra_param
   use config, only : n, bc_lo, bc_hi, p_wind, b_wind
   use parallel
-  use boxes
+  use boxes, only : box1, box2, periodic
   use grid, only : ix, jx, kx, low, high
   implicit none
   type(plan), private :: ghosts, all_ghosts
@@ -24,11 +24,9 @@ contains
     real(8), intent(inout) :: U(ix,jx,kx,var1)
     integer :: d
     if( edges ) then
-       call send(all_ghosts,U,low,high,var1)
-       call receive(all_ghosts,U,low,high,var1)
+       call refresh(all_ghosts,U,low,high,var1)
     else
-       call send(ghosts,U,low,high,var1)
-       call receive(ghosts,U,low,high,var1)
+       call refresh(ghosts,U,low,high,var1)
     endif
     do d=1,3
        if( low(d)+ng == 1 )     call outer(U,d,1,bc_lo(d))

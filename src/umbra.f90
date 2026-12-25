@@ -103,7 +103,7 @@ program umbra
      call damp_psi()
      call lap(c_flux)
      call body_reset(U)
-     call diffuse(U,eta_body,dt,dx)
+     call diffuse(U,eta_body,dt)
      call lap(c_body)
      t = t+dt
      snapshot = due()

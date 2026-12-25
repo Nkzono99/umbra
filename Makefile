@@ -48,7 +48,7 @@ $(B)/set_dt.o: $(B)/param.o $(B)/grid.o
 $(B)/body.o: $(B)/param.o $(B)/config.o $(B)/grid.o
 $(B)/sweep.o: $(B)/param.o $(B)/config.o $(B)/grid.o $(B)/limiter.o $(B)/flux_solver.o $(B)/body.o
 $(B)/boundary.o: $(B)/param.o $(B)/config.o $(B)/parallel.o $(B)/boxes.o $(B)/grid.o
-$(B)/diffusion.o: $(B)/param.o $(B)/parallel.o $(B)/boxes.o $(B)/grid.o $(B)/body.o
+$(B)/diffusion.o: $(B)/param.o $(B)/config.o $(B)/parallel.o $(B)/boxes.o $(B)/grid.o $(B)/body.o
 $(B)/problems.o: $(B)/param.o $(B)/config.o $(B)/grid.o $(B)/text.o
 $(B)/output.o: $(B)/param.o $(B)/config.o $(B)/parallel.o $(B)/boxes.o $(B)/grid.o $(B)/text.o
 $(B)/domain.o: $(B)/param.o $(B)/text.o $(B)/config.o $(B)/parallel.o $(B)/boxes.o $(B)/grid.o $(B)/body.o $(B)/diffusion.o

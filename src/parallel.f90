@@ -122,6 +122,15 @@ contains
     call mpi_waitall(nreq,req,mpi_statuses_ignore)   ! the sends; the receives have ended
   end subroutine receive
 
+  ! Both at once within one array: ghost cells from the cells of the other ranks.
+  subroutine refresh(p,A,l,h,nv)
+    type(plan), intent(in) :: p
+    integer, intent(in) :: l(3), h(3), nv
+    real(8), intent(inout) :: A(*)
+    call send(p,A,l,h,nv)
+    call receive(p,A,l,h,nv)
+  end subroutine refresh
+
   pure integer function cells(q)
     type(piece), intent(in) :: q
     cells = product( q%a2-q%a1+1 )
