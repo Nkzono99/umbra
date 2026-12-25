@@ -16,7 +16,7 @@ module output
   use umbra_param
   use parallel
   use boxes, only : box1, box2
-  use config, only : n, outdir
+  use config, only : n, dx, outdir
   use grid, only : ix, jx, kx, low, centres
   use text, only : say, fail
   implicit none
@@ -207,14 +207,22 @@ contains
     integer :: nf(3), g0(3), a1(3), a2(3), m, err
     type(mpi_file) :: fh
     type(mpi_datatype) :: ftype, mtype
-    integer(mpi_offset_kind) :: disp
+    integer(mpi_offset_kind) :: disp, bytes
+    real(8) :: xyz(sum(n+2))
 
     name = file_name(number);  nf = n+2
     call mpi_file_open(mpi_comm_world, name, mpi_mode_rdonly, mpi_info_null, fh, err)
     if( err /= mpi_success ) call fail('cannot open '//trim(name))
+    call mpi_file_get_size(fh, bytes)                    ! a read past the end gives no error and no data
+    if( bytes < 20 ) call fail(trim(name)//' is cut short')
     disp = 0;  call mpi_file_read_at_all(fh, disp, t, 1, mpi_real8, mpi_status_ignore)
     disp = 8;  call mpi_file_read_at_all(fh, disp, g0, 3, mpi_integer, mpi_status_ignore)
     if( any( g0 /= nf ) ) call fail('grid of '//trim(name)//' does not match the input')
+    if( bytes < 20 + 8_mpi_offset_kind*( sum(nf) + nvar*product(int(nf,mpi_offset_kind)) ) ) &
+         call fail(trim(name)//' is cut short')
+    disp = 20; call mpi_file_read_at_all(fh, disp, xyz, size(xyz), mpi_real8, mpi_status_ignore)
+    if( any( abs( xyz - [ centres(1,0,n(1)+1), centres(2,0,n(2)+1), centres(3,0,n(3)+1) ] ) > 1.d-6*dx ) ) &
+         call fail('coordinates of '//trim(name)//' do not match the input')
 
     call file_part(myrank,a1,a2)
     call mpi_type_create_subarray(3,nf,a2-a1+1,a1-1,mpi_order_fortran,mpi_real8,ftype)
