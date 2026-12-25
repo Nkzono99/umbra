@@ -115,7 +115,7 @@ program umbra
 
   if( root ) then
      write(line,'(a,i9,a,f10.2,a,es10.3)') ' done: steps ', step-1, '  wall [s]', elapsed(), &
-          '  cell-steps/s/rank ', dble(product(n))*(step-1)/elapsed()/nproc
+          '  cell-steps/s/rank ', product(dble(n))*(step-1)/elapsed()/nproc
      call say(line)
   endif
   call print_shares()
@@ -159,7 +159,8 @@ contains
   subroutine log_line()
     real(8) :: s(3), rmin, area
     rmin = minval( U(ng+1:ix-ng,ng+1:jx-ng,ng+1:kx-ng,ro), mask=.not.solid(ng+1:ix-ng,ng+1:jx-ng,ng+1:kx-ng) )
-    s = (/ dble(nfloor), rho_added*dx**3/max(t-t_rate,1.d-30), absorbed /)
+    s = (/ dble(nfloor), 0.d0, absorbed /)
+    if( t > t_rate ) s(2) = rho_added*dx**3/(t-t_rate)
     call mpi_allreduce(mpi_in_place,s,3,mpi_real8,mpi_sum,mpi_comm_world)
     call mpi_allreduce(mpi_in_place,rmin,1,mpi_real8,mpi_min,mpi_comm_world)
     area = 4.d0*atan(1.d0)
