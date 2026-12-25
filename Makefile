@@ -23,7 +23,7 @@ B      = build
 FFLAGS ?= $(OPT)
 endif
 
-SRC = text param parallel config boxes grid u2v set_dt limiter flux_solver body sweep boundary diffusion problems output umbra
+SRC = text param parallel config boxes grid u2v set_dt limiter flux_solver body sweep boundary diffusion domain problems output stopwatch umbra
 OBJ = $(SRC:%=$(B)/%.o) $(B)/text_c.o $(B)/file_c.o
 
 $(B)/umbra: $(OBJ)
@@ -51,6 +51,8 @@ $(B)/boundary.o: $(B)/param.o $(B)/config.o $(B)/parallel.o $(B)/boxes.o $(B)/gr
 $(B)/diffusion.o: $(B)/param.o $(B)/parallel.o $(B)/boxes.o $(B)/grid.o $(B)/body.o
 $(B)/problems.o: $(B)/param.o $(B)/config.o $(B)/grid.o $(B)/text.o
 $(B)/output.o: $(B)/param.o $(B)/config.o $(B)/parallel.o $(B)/boxes.o $(B)/grid.o $(B)/text.o
+$(B)/domain.o: $(B)/param.o $(B)/text.o $(B)/config.o $(B)/parallel.o $(B)/boxes.o $(B)/grid.o $(B)/body.o $(B)/diffusion.o
+$(B)/stopwatch.o: $(B)/parallel.o $(B)/text.o
 $(B)/umbra.o: $(filter-out $(B)/umbra.o,$(OBJ))
 
 .PHONY: clean
