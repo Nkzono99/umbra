@@ -30,13 +30,12 @@ contains
        call extent(xg,near(2)+near(3),g1(1),g2(1))
        call extent(yg,near(3)+near(1),g1(2),g2(2))
        call extent(zg,near(1)+near(2),g1(3),g2(3))
-       if( all( g1 <= g2 ) ) then
-          if( any( .not.( bc_lo == 'periodic' ) .and. ( g1 < 3 .or. g2 > n-2 ) ) ) &
-               call fail('the body needs two cells of plasma between it and the outer boundaries')
-          g1 = max( g1-2, 0 );  g2 = min( g2+2, n+1 )
-          ! waves in the thin wake are faster than in the wind: dt falls to about 0.4 of that at the start
-          stages = stages_for(0.4d0*cfl*dx/(1.d0+sqrt(gamma*p_wind+sum(b_wind**2))),eta_body,dx)
-       endif
+       if( any( g1 > g2 ) ) call fail('no cell centre lies in the body')
+       if( any( g1 < 3 .or. g2 > n-2 ) ) &        ! also at periodic sides: the images of the body are not solid
+            call fail('the body needs two cells of plasma between it and the outer boundaries')
+       g1 = g1-2;  g2 = g2+2
+       ! waves in the thin wake are faster than in the wind: dt falls to about 0.4 of that at the start
+       stages = stages_for(0.4d0*cfl*dx/(1.d0+sqrt(gamma*p_wind+sum(b_wind**2))),eta_body,dx)
     endif
     allocate( inside(g1(1):g2(1),g1(2):g2(2),g1(3):g2(3)) )
     if( myrank == 0 ) then
