@@ -3,6 +3,10 @@
  * shared file system are busy, a write of some hundred MB can take ten
  * seconds and more, and the calculation goes on meanwhile. The caller leaves
  * the data alone until umbra_file_end. The thread makes no MPI calls.
+ *
+ * Only one process of a node should do this for the same file: when 2 to 32
+ * wrote at the same time, a write was stuck for 5 to 40 s now and then (one
+ * run in ten on one Lustre file system, none on another).
  */
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
@@ -15,8 +19,7 @@
 #include <string.h>
 #include <unistd.h>
 
-/* Bytes in one write. Writes that begin and end at whole MiB of the file took 2 to 30 times as long on Lustre; the
- * header of 20 bytes and more keeps the offsets here away from them. */
+/* Bytes in one write; one call cannot write more than 2 GB. */
 enum { PIECE = 4000000 };
 
 static struct {

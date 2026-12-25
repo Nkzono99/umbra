@@ -5,12 +5,13 @@
 !  Rewritten for UMBRA (2026-12-23) after OpenMHD 3D_basic/mpiio.f90, 5ac10be.
 !
 !  A file is a row of planes of constant z, nf(3) of them for each of the 13
-!  variables. Some ranks of every node are writers: each collects a run of
-!  planes, and a background thread writes it (file.c) while the calculation
-!  goes on. Until all of them are done the file is called *.part.
+!  variables. Every node has a run of planes. Some of its ranks, the keepers,
+!  collect them in shared memory, and a background thread of its first rank
+!  writes them (file.c) while the calculation goes on. Until all nodes are
+!  done the file is called *.part.
 !-----------------------------------------------------------------------
 module output
-  use, intrinsic :: iso_c_binding, only : c_char, c_int, c_int64_t, c_null_char
+  use, intrinsic :: iso_c_binding, only : c_char, c_f_pointer, c_int, c_int64_t, c_null_char, c_ptr
   use, intrinsic :: iso_fortran_env, only : int8, int64
   use umbra_param
   use parallel
@@ -18,19 +19,22 @@ module output
   use config, only : n, fail
   use text, only : say
   implicit none
-  integer :: per_node = 16                   ! writers on a node, at most
+  integer, parameter, private :: per_node = 16   ! keepers on a node, at most
   logical, protected :: writing = .false.    ! a snapshot is on its way to the disks, on any rank
   integer, parameter, private :: nvar = var1+var2
-  integer, allocatable, private :: writer(:) ! ranks, node after node
-  real(8), allocatable, target, private :: planes(:,:,:)   ! the thread reads them until end_snapshot
+  integer, allocatable, private :: keeper(:) ! ranks, node after node
+  integer, private :: ours(2)                ! keeper(ours(1):ours(2)) are on this node
+  type(mpi_comm), private :: node
+  type(mpi_win), private :: win              ! the planes of this node; the thread reads them until end_snapshot
   integer(int8), allocatable, target, private :: head(:)
   character(256), private :: name_now, note_now
 
   interface
      subroutine file_begin(path,head,head_size,data,size,at) bind(C,name='umbra_file_begin')
-       import :: c_char, c_int64_t
+       import :: c_char, c_int64_t, c_ptr
        character(kind=c_char), intent(in) :: path(*)
-       type(*), intent(in) :: head(*), data(*)
+       type(*), intent(in) :: head(*)
+       type(c_ptr), value :: data
        integer(c_int64_t), value :: head_size, size, at
      end subroutine file_begin
      integer(c_int) function file_busy() bind(C,name='umbra_file_busy')
@@ -64,60 +68,69 @@ contains
     enddo
   end subroutine local_part
 
-  ! Returns when the planes are with their writers. note: a line for the log when the file is complete.
+  ! Returns when the planes are with their keepers. note: a line for the log when the file is complete.
   subroutine write_snapshot(filename,note,ix,jx,kx,t,lo,dx,U,V)
     character(*), intent(in) :: filename, note
     integer, intent(in) :: ix, jx, kx
     real(8), intent(in) :: t, lo(3), dx, U(ix,jx,kx,var1), V(ix,jx,kx,var2)
-    integer :: nf(3), m, r, w, me, nreq, p1, p2, err
+    integer :: nf(3), m, r, w, me, nreq, p1, p2, unit, err
     type(mpi_request), allocatable :: req(:)
+    type(c_ptr) :: here
+    real(8), pointer :: planes(:,:,:)
     integer(int64) :: area, before
+    integer(mpi_address_kind) :: bytes
 
     if( writing ) call end_snapshot()
-    if( .not. allocated(writer) ) call choose_writers()
+    if( .not. allocated(keeper) ) call choose_keepers()
     name_now = filename;  note_now = note;  writing = .true.
     nf = n+2;  area = 8_int64*nf(1)*nf(2);  before = 20 + 8*sum(nf)   ! bytes: a plane, the header
     if( myrank == 0 ) call mpi_file_delete(trim(filename)//'.part', mpi_info_null, err)   ! of a run that was stopped
     call mpi_barrier(mpi_comm_world)
 
-    allocate( req(nvar*(nproc+size(writer))) )
-    me = 0;  nreq = 0
-    do w=1,size(writer)
-       if( writer(w) == myrank ) me = w
-    enddo
+    allocate( req(nvar*(nproc+size(keeper))) )
+    nreq = 0;  bytes = 0
+    me = findloc(keeper,myrank,1)
     if( me > 0 ) then
-       p1 = first(me);  p2 = first(me+1)-1
-       allocate( planes(nf(1),nf(2),p1:p2) )
+       p1 = first(me);  p2 = first(me+1)-1;  bytes = area*(p2-p1+1)
+    endif
+    call mpi_win_allocate_shared(bytes,8,mpi_info_null,node,here,win)   ! in one piece, in the order of the ranks
+    call mpi_win_fence(0,win)
+    if( me > 0 ) then
+       call c_f_pointer(here,planes,(/nf(1),nf(2),p2-p1+1/))
        do r=0,nproc-1
           do m=1,nvar
              call exchange(r,me,m,.false.)
           enddo
        enddo
     endif
-    do w=1,size(writer)
+    do w=1,size(keeper)
        do m=1,nvar
           call exchange(myrank,w,m,.true.)
        enddo
     enddo
     call mpi_waitall(nreq,req,mpi_statuses_ignore)
+    call mpi_win_fence(mpi_mode_nosucceed,win)      ! all planes of the node are there
 
-    if( me > 0 ) then
+    call mpi_comm_rank(node,r)
+    if( r == 0 ) then
        allocate( head(0) )
-       if( me == 1 ) head = [ transfer(t,head), transfer(nf,head), transfer(coordinates(nf(1),lo(1),dx),head), &
+       if( myrank == 0 ) head = [ transfer(t,head), transfer(nf,head), transfer(coordinates(nf(1),lo(1),dx),head), &
             transfer(coordinates(nf(2),lo(2),dx),head), transfer(coordinates(nf(3),lo(3),dx),head) ]
+       p1 = first(ours(1));  p2 = first(ours(2)+1)-1
+       call mpi_win_shared_query(win,mpi_proc_null,bytes,unit,here)     ! where the first of them begins
        call file_begin(trim(filename)//'.part'//c_null_char, head, size(head,kind=int64), &
-            planes, area*(p2-p1+1), before+area*(p1-1))
+            here, area*(p2-p1+1), before+area*(p1-1))
     endif
 
   contains
 
-    ! Writer w has the planes first(w) : first(w+1)-1.
+    ! Keeper w has the planes first(w) : first(w+1)-1.
     pure integer function first(w)
       integer, intent(in) :: w
-      first = 1 + int( int(nvar*nf(3),8)*(w-1)/size(writer) )
+      first = 1 + int( int(nvar*nf(3),8)*(w-1)/size(keeper) )
     end function first
 
-    ! The planes of variable m that rank r has a part of and writer w wants: a message from r to w.
+    ! The planes of variable m that rank r has a part of and keeper w wants: a message from r to w.
     subroutine exchange(r,w,m,sending)
       integer, intent(in) :: r, w, m
       logical, intent(in) :: sending
@@ -135,22 +148,22 @@ contains
               mpi_order_fortran,mpi_real8,part)
          call mpi_type_commit(part)
          if( m <= var1 ) then
-            call mpi_isend(U(1,1,1,m),1,part,writer(w),m,mpi_comm_world,req(nreq))
+            call mpi_isend(U(1,1,1,m),1,part,keeper(w),m,mpi_comm_world,req(nreq))
          else
-            call mpi_isend(V(1,1,1,m-var1),1,part,writer(w),m,mpi_comm_world,req(nreq))
+            call mpi_isend(V(1,1,1,m-var1),1,part,keeper(w),m,mpi_comm_world,req(nreq))
          endif
       else
          call mpi_type_create_subarray(3,(/nf(1),nf(2),p2-p1+1/),(/a2(1:2)-a1(1:2)+1,k2-k1+1/),(/a1(1)-1,a1(2)-1,k1-p1/), &
               mpi_order_fortran,mpi_real8,part)
          call mpi_type_commit(part)
-         call mpi_irecv(planes,1,part,r,m,mpi_comm_world,req(nreq))
+         call mpi_irecv(planes(1,1,1),1,part,r,m,mpi_comm_world,req(nreq))
       endif
       call mpi_type_free(part)                        ! the message keeps it until it has arrived
     end subroutine exchange
 
   end subroutine write_snapshot
 
-  ! Waits for the writers and gives the file its name.
+  ! Waits for the threads and gives the file its name.
   subroutine end_snapshot()
     integer :: bad, worst
     if( .not. writing ) return
@@ -163,28 +176,28 @@ contains
             call fail('cannot rename '//trim(name_now)//'.part')
        call say(note_now)
     endif
-    if( allocated(planes) ) deallocate( planes, head )
+    call mpi_win_free(win)
+    if( allocated(head) ) deallocate( head )
     writing = .false.
   end subroutine end_snapshot
 
   ! per_node ranks of every node, evenly spread over it.
-  subroutine choose_writers()
-    type(mpi_comm) :: node
+  subroutine choose_keepers()
     integer :: host, i, inside, r, node_of(0:nproc-1)
     call mpi_comm_split_type(mpi_comm_world,mpi_comm_type_shared,myrank,mpi_info_null,node)
     call mpi_allreduce(myrank,host,1,mpi_integer,mpi_min,node)
-    call mpi_comm_free(node)
     call mpi_allgather(host,1,mpi_integer,node_of,1,mpi_integer,mpi_comm_world)
-    allocate( writer(0) )
+    allocate( keeper(0) )
     do host=0,nproc-1                        ! a node goes by its lowest rank
        inside = count( node_of == host );  i = 0
+       if( host == node_of(myrank) ) ours = size(keeper) + (/ 1, min(per_node,inside) /)
        do r=0,nproc-1
           if( node_of(r) /= host ) cycle
-          if( i*min(per_node,inside)/inside /= (i+1)*min(per_node,inside)/inside ) writer = [ writer, r ]
+          if( i*min(per_node,inside)/inside /= (i+1)*min(per_node,inside)/inside ) keeper = [ keeper, r ]
           i = i+1
        enddo
     enddo
-  end subroutine choose_writers
+  end subroutine choose_keepers
 
   ! The caller fills the ghost cells.
   subroutine read_snapshot(filename,ix,jx,kx,t,U)
