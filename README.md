@@ -49,17 +49,17 @@ rank がプラズマの箱を小さくして拡散を受け持つ。答えは切
 
 ## 検証
 
-`tests/run_tests.py` が、実行ファイルを外から動かして次を確かめる（16 コアで約 2 分。1 つだけなら `--only NAME`）。
+`tests/run_tests.py` が、実行ファイルを外から動かして次を確かめる（16 コアで 2〜3 分。1 つだけなら `--only NAME`）。
 
 | 見るもの | テスト |
 |---|---|
-| 答え | OpenMHD との一致 `loop`、Alfvén 波 `alfven`、衝撃波管 `shocktube`・`solvers`、静止した不連続 `jumps`、拡散 `decay`・`diffusion`、天体が吸う流束 `absorption` |
+| 答え | OpenMHD との一致 `loop`、Alfvén 波 `alfven`、衝撃波管 `shocktube`・`solvers`、静止した不連続 `jumps`、論文から独立に書いた Riemann 解法 `fluxes`、limiter の精度 `limiters`、拡散 `decay`・`diffusion`・`sphere`、天体の表面の流束 `surface`・`absorption` |
 | 保存 | 質量・運動量・エネルギー・磁場の和 `conservation`、天体があるときの質量と磁場の収支 `budget` |
 | 対称 | 一様流 `uniform`、回転と鏡像 `directions`、月の左右・上下 `symmetry`・`centred`、y と z の入れ替え `swapped` |
 | 並列と出力 | rank の数 `ranks`、再開 `exact_restart`、出力の時刻 `times`、file の外側の層 `layer`、詰まった標準出力 `output` |
 | 誤りの扱い | 下限 `floors`、意味をなさない入力 `refused`、書式 `accepted`、合わない・途中で切れた再開の file `continued`、検査付きの build `checked` |
 
-新しい case は、始めの状態を `tests/harness.py` の `begin`・`steps` で file に書いて渡せる（`tests/states.py` に例がある）。
+新しい case は、始めの状態を `tests/harness.py` の `begin`・`steps` で file に書いて渡せる（例は `tests/states.py` と `tests/fluxes.py`）。
 後流の縁は `tools/check_mach_cone.py` で速進波の Mach 円錐と比べる。
 
 ## 分かっている限界

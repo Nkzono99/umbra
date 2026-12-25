@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
+import fluxes
 import inputs
 import states
 from harness import ARGS, MOON, NAMES, Snapshot, box, cyc, line, nml, run, side_by_side, worst, SLOTS
@@ -172,7 +173,7 @@ def checked():
     return True, f"{len(cases) + 1} runs without a run-time error"
 
 
-CASES = [loop, alfven, shocktube, decay, uniform, ranks, symmetry, layer, output, checked, *states.CASES, *inputs.CASES]
+CASES = [loop, alfven, shocktube, decay, uniform, ranks, symmetry, layer, output, checked, *states.CASES, *fluxes.CASES, *inputs.CASES]
 
 
 def guarded(f):

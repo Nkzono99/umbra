@@ -211,8 +211,9 @@ def centred():
 
 
 # ---------------------------------------------------------------- the diffusion
-def curl_curl(B0, eta, dt, dx, s):
+def curl_curl(B0, eta, dt, dx, s, solid=None):
     """RKL1 steps of dB/dt = -curl(eta curl B) in a periodic box, written with the E field on the faces."""
+    part = np.ones(B0.shape[1:]) if solid is None else solid.astype(float)
     def rate(b):
         d = np.zeros_like(b)
         for a in range(3):
@@ -220,7 +221,8 @@ def curl_curl(B0, eta, dt, dx, s):
             up = lambda f, axis, n=1: np.roll(f, -n, axis)
             across = lambda f: up(f, a) - f                               # over dx, on the high faces across a
             along = lambda f, c: 0.25 * (up(f, c) - up(f, c, -1) + up(up(f, c), a) - up(up(f, c, -1), a))
-            Ep, Eq = along(b[a], q) - across(b[q]), across(b[p]) - along(b[a], p)
+            on = 0.5 * (part + up(part, a))                               # eta there: half of it on the surface
+            Ep, Eq = on * (along(b[a], q) - across(b[q])), on * (across(b[p]) - along(b[a], p))
             d[p] += Eq - np.roll(Eq, 1, a)                                # -(curl E)_p = d_a E_q - d_q E_a
             d[q] -= Ep - np.roll(Ep, 1, a)
         return d * eta / dx**2
@@ -251,4 +253,39 @@ def diffusion():
     return max(e for e, _ in r) < 1e-4, ", ".join(f"{e:.0e} ({n} stages)" for e, n in r) + " of the change"
 
 
-CASES = [conservation, directions, jumps, solvers, floors, absorption, budget, swapped, centred, diffusion]
+def sphere():
+    """The same in the body, with plasma around it: B and, by the change of B^2/2, the energy; the plasma has no time to move."""
+    grid = dict(MOON["grid"], n=[16, 14, 18], lo=[-2.0, -1.75, -2.25], xmax=2.0)
+    dx, solid = 0.25, staircase(grid)
+    b = [waves(grid, 60 + i) for i in range(3)]
+    U = conserved(1.0, [0.0] * 3, b, 1.0)
+    U[EN] += solid * 0.5                                                  # solid cells get a pressure of their own; not compared
+
+    def case(rm, ranks):
+        name = f"sphere-{ranks}"
+        s = steps(name, dict(MOON, grid=grid, time=dict(cfl=1e-5), scheme={}, obstacle=dict(body=True, rm_body=rm)), U, 1, ranks)
+        n = int(log_of(name)[-1]["sts"])
+        want = curl_curl(U[B], 1 / rm, s.t, dx, n, solid)
+        heat = 0.5 * ((want**2).sum(0) - (U[B] ** 2).sum(0))
+        size = np.abs(want - U[B]).max()
+        return np.abs(full(s)[B] - want).max() / size, np.abs(full(s)[EN] - U[EN] - heat)[~solid].max() / np.abs(heat[~solid]).max(), n
+
+    r = side_by_side(case, [(1e-4, 1), (2e-6, 5), (5e-7, 8)])
+    return max(max(e, h) for e, h, _ in r) < 2e-3, ", ".join(f"{e:.0e} and {h:.0e} ({n} stages)" for e, h, n in r) + " of the change"
+
+
+def limiters():
+    """Alfven wave with every limiter and both time integrations: the order, and Koren's third-order slopes the best."""
+    def case(m, limiter, time):
+        s = run(f"wave-{limiter}{time}-{m}", dict(grid=box(1, m), time=dict(tend=1.0, dtout=0.5, cfl=0.2),
+                scheme=dict(limiter_type=limiter, time_type=time), problem_type=dict(problem="alfven")))(2)
+        return np.abs(line(s, "by", 1) - 0.1 * np.sin(2 * np.pi * (s.x + s.t))).mean()
+
+    kinds = [(1, 0), (2, 0), (3, 0), (4, 0), (3, 1), (4, 1)]
+    e = np.array(side_by_side(case, [(m, *k) for m in (32, 64) for k in kinds])).reshape(2, -1)
+    order = np.log2(e[0] / e[1])
+    text = "; ".join(f"{('minmod', 'MC', 'van Leer', 'Koren')[k - 1]}{' RK2' * t} {x:.1e} ({o:.2f})" for (k, t), x, o in zip(kinds, e[1], order))
+    return order.min() > 1.4 and order[1:].min() > 1.7 and e[1, 3] < 0.5 * e[1, 2], text
+
+
+CASES = [conservation, directions, jumps, solvers, floors, absorption, budget, swapped, centred, diffusion, sphere, limiters]
