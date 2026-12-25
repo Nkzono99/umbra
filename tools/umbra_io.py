@@ -23,4 +23,4 @@ class Snapshot:
 
     def solid(self):
         """Cells of the unit sphere (runs with body = .true.)."""
-        return (self.x[:, None, None] ** 2 + self.y[None, :, None] ** 2 + self.z[None, None, :] ** 2) < 1.0
+        return (self.x[:, None, None] ** 2 + self.y[None, :, None] ** 2 + self.z[None, None, :] ** 2) < 1 - 1e-9  # as in_body

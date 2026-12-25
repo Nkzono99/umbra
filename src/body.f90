@@ -31,9 +31,11 @@ module body_mod
 
 contains
 
+  ! Centres at a distance of one radius are outside, whatever the round-off of the coordinates says:
+  ! otherwise a body with cell centres on the axes is not symmetric. The same in tools/umbra_io.py.
   elemental logical function in_body(x,y,z)
     real(8), intent(in) :: x, y, z
-    in_body = x**2 + y**2 + z**2 < 1.d0
+    in_body = x**2 + y**2 + z**2 < 1.d0 - 1.d-9
   end function in_body
 
   subroutine body_init()
