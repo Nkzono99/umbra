@@ -53,6 +53,10 @@ contains
       real(8) :: r, p
       do i=1,ix
          r = U(i,j,k,ro);  p = V(i,j,k,pr)
+         if( r <= 0.d0 ) then     ! V came from 1/r: there is no velocity, and what the field leaves of the energy is heat
+            V(i,j,k,vx:vz) = 0.d0
+            p = f1*( U(i,j,k,en) - 0.5d0*dot_product( U(i,j,k,bx:bz), U(i,j,k,bx:bz) ) )
+         endif
          if( r > 0.d0 .and. p > 0.d0 .and. r >= rho_floor .and. p >= p_floor ) cycle
          if( rho_floor <= 0.d0 .or. p_floor <= 0.d0 .or. r /= r .or. p /= p ) then
             nbad = nbad + 1
@@ -60,7 +64,6 @@ contains
          endif
          inner = i>ng .and. i<=ix-ng .and. j>ng .and. j<=jx-ng .and. k>ng .and. k<=kx-ng
          if( r < rho_floor ) then
-            if( r <= 0.d0 ) V(i,j,k,vx:vz) = 0.d0
             if( inner ) rho_added = rho_added + ( rho_floor - r )
             U(i,j,k,ro)    = rho_floor
             U(i,j,k,mx:mz) = rho_floor * V(i,j,k,vx:vz)
