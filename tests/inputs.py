@@ -65,6 +65,7 @@ def accepted():
     text = ("! a comment with & and /\n &TIME Tend = 0.05, dtout = 0.05 / ! not a group: &\n\n&Problem_Type problem='loop' /\r\n"
             "&GRID n = 8, 10, 12, ! no / here\n\tlo = 3*-0.5, xmax = 0.5\n&end ! &scheem\n&scheme limiter_type = 2 &END\n&wind/")
     (ARGS.work / "free-form/data").mkdir(parents=True, exist_ok=True)
+    (ARGS.work / "free-form/data/field-00001.dat").unlink(missing_ok=True)
     code, log = launch("free-form", text)
     if code or "done:" not in log:
         return False, log.strip().splitlines()[-1][:100]

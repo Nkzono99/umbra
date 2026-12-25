@@ -134,12 +134,13 @@ def floors():
     low = (W[RO] < rho_min * (1 - 1e-14)).sum() + (s["pr"] < p_min * (1 - 1e-14)).sum()
     kept = max(abs(s["vx"][1, 1, 1] - 0.5), abs(s["pr"][1, 1, 1] - 1), abs(s["vx"][2, 2, 2] - 0.5))
     hot = max(s["pr"][i, 4, 4] for i in (3, 4, 5, 6))                      # the cells hold 0.01 besides the field: p <= 0.0067
+    still = max(np.abs(s[c][3:7, 4, 4]).max() for c in ("vx", "vy", "vz"))
     rest = np.ones((8,) * 3, bool)
     rest[1, 1, 1] = rest[2, 2, 2] = rest[3:7, 4, 4] = False
     same = np.abs(W - U)[:, rest].max()
     counted = log_of("floors")[0]
-    ok = low == 0 and kept < 1e-12 and hot < 0.0067 and same == 0 and counted["floored"] == 6 and np.isfinite(W).all()
-    return ok, f"velocity and pressure kept to {kept:.0e}; emptied cells get p = {hot:.1e} (they hold 6.7e-03); {counted['floored']:.0f} of 6 counted"
+    ok = low == 0 and kept < 1e-12 and hot < 0.0067 and still == 0 and same == 0 and counted["floored"] == 6 and np.isfinite(W).all()
+    return ok, f"velocity and pressure kept to {kept:.0e}; emptied cells get v = {still:.0e}, p = {hot:.1e} (they hold 6.7e-03); {counted['floored']:.0f} of 6 counted"
 
 
 def added():
