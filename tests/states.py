@@ -1,8 +1,8 @@
 """Cases that start from a given state: conservation, symmetries, exact jumps, floors, the body, the diffusion."""
 import numpy as np
 
-from harness import (GAMMA, MOON, NAMES, begin, box, centres, conserved, cyc, full, line, log_of, run, side_by_side,
-                     steps, worst)
+from harness import (ARGS, GAMMA, MOON, NAMES, Snapshot, begin, box, centres, conserved, cyc, full, line, log_of, run,
+                     side_by_side, steps, worst)
 
 LOOP = dict(problem_type=dict(problem="loop"))          # nothing of it is left but the periodic box
 FLUX = ("LLF", "HLL", "HLLC", "HLLD", "LHLLD")
@@ -35,7 +35,7 @@ def turn(U):
 
 
 def mirror(U):
-    """The state seen in a mirror across x (B is an axial vector; psi, whose flux is B, changes sign with B_x... of div B)."""
+    """The state seen in a mirror across x (B is an axial vector; psi, which B_x drives, changes sign with it)."""
     return U[:, ::-1] * np.array([-1, 1, 1, 1, 1, 1, -1, -1, -1.0])[:, None, None, None]
 
 
@@ -76,7 +76,6 @@ def directions():
 
 def jumps():
     """Discontinuities at rest that a solver resolves exactly do not change at all."""
-    left = dict(ro=1.0, p=1.0)
     kinds = {                                      # (v, b, ro, p) on the two sides, first component normal
         "contact": (((0, 0.3, -0.2), (0.75, 0.5, -0.4), 1.0, 1.0), ((0, 0.3, -0.2), (0.75, 0.5, -0.4), 0.2, 1.0)),
         "tangential": (((0, 0.3, -0.2), (0, 0.5, -0.4), 1.0, 1.0), ((0, -0.6, 0.5), (0, -0.3, 0.9), 0.2, 1.0 + 0.205 - 0.45)),
@@ -128,19 +127,32 @@ def floors():
     ro[1, 1, 1] = 0.004                                                 # thin
     p[2, 2, 2] = -0.1                                                   # cold
     U = conserved(ro, v, b, p)
-    for i, r in ((4, -1e-9), (5, -1e-3), (6, -0.1)):                    # emptied by the fluxes, with momentum left over
+    for i, r in ((3, 1e-9), (4, -1e-9), (5, -1e-3), (6, -0.1)):                    # emptied by the fluxes, with momentum left over
         U[:, i, 4, 4] = [1e-3, 0, 0, 0.5 * 0.14 + 0.01, r, 0.3, 0.1, 0.2, 0]
     s = steps("floors", dict(LOOP, grid=grid, scheme=dict(rho_min=rho_min, p_min=p_min)), U, 0)
     W = full(s)
     low = (W[RO] < rho_min * (1 - 1e-14)).sum() + (s["pr"] < p_min * (1 - 1e-14)).sum()
     kept = max(abs(s["vx"][1, 1, 1] - 0.5), abs(s["pr"][1, 1, 1] - 1), abs(s["vx"][2, 2, 2] - 0.5))
-    hot = max(s["pr"][i, 4, 4] for i in (4, 5, 6))                      # the cells hold 0.01 besides the field: p <= 0.0067
+    hot = max(s["pr"][i, 4, 4] for i in (3, 4, 5, 6))                      # the cells hold 0.01 besides the field: p <= 0.0067
     rest = np.ones((8,) * 3, bool)
-    rest[1, 1, 1] = rest[2, 2, 2] = rest[4:7, 4, 4] = False
+    rest[1, 1, 1] = rest[2, 2, 2] = rest[3:7, 4, 4] = False
     same = np.abs(W - U)[:, rest].max()
     counted = log_of("floors")[0]
-    ok = low == 0 and kept < 1e-12 and hot < 0.0067 and same == 0 and counted["floored"] == 5 and np.isfinite(W).all()
-    return ok, f"velocity and pressure kept to {kept:.0e}; emptied cells get p = {hot:.1e} (they hold 6.7e-03); {counted['floored']:.0f} of 5 counted"
+    ok = low == 0 and kept < 1e-12 and hot < 0.0067 and same == 0 and counted["floored"] == 6 and np.isfinite(W).all()
+    return ok, f"velocity and pressure kept to {kept:.0e}; emptied cells get p = {hot:.1e} (they hold 6.7e-03); {counted['floored']:.0f} of 6 counted"
+
+
+def added():
+    """The mass that the floors add, by the log: that of both stages, of which the second leaves half or more in the box."""
+    grid = dict(n=[16, 12, 14], lo=[-0.5, -0.4, -0.3], xmax=0.5)
+    U = turbulent(grid)
+    s = steps("added", dict(LOOP, grid=grid, scheme=dict(rho_min=float(np.quantile(U[RO], 0.2)), p_min=0.001)), U, 8, 3)
+    first = Snapshot(ARGS.work / "added/data/field-00002.dat")           # the state from which the first step starts
+    rows = log_of("added")
+    told = np.pi * sum(q["added"] * (q["t"] - p["t"]) for p, q in zip(rows, rows[1:]))
+    came = (s["ro"] - first["ro"]).sum() / 16**3
+    ok = rows[0]["added"] == 0 and rows[0]["floored"] > 0 and came > 0 and 0.99 * came < told < 2.01 * came
+    return ok, f"{told / came:.2f} times the {came / first['ro'].sum() * 16**3:.1%} that the box gains"
 
 
 # ---------------------------------------------------------------- the body
@@ -288,4 +300,4 @@ def limiters():
     return order.min() > 1.4 and order[1:].min() > 1.7 and e[1, 3] < 0.5 * e[1, 2], text
 
 
-CASES = [conservation, directions, jumps, solvers, floors, absorption, budget, swapped, centred, diffusion, sphere, limiters]
+CASES = [conservation, directions, jumps, solvers, floors, added, absorption, budget, swapped, centred, diffusion, sphere, limiters]

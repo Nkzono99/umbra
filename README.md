@@ -34,7 +34,7 @@ python3 ../tools/plot_moon.py data/field-00002.dat slices.png
 
 build は Intel の mpiifx（2023.2）で確かめた。C のコンパイラ（`cc`）も使う。GNU 用の設定（`make FC=mpif90 GNU=1`）は Makefile に置いてあるが、まだ通したことがない。
 
-入力の項目と既定値は `src/config.f90` の先頭にある。知らない group の名前、範囲の外の値、`/` の忘れは、理由を出して止まる。出力は `tools/umbra_io.py` の `Snapshot` で読む。
+入力の項目と既定値は `src/config.f90` の先頭にある。知らない group の名前、範囲の外の値、`/` の忘れ、group の外の文字（注釈は `!` の後に書く）は、理由を出して止まる。出力は `tools/umbra_io.py` の `Snapshot` で読む。
 
 並列は MPI だけ（1 コアに 1 rank）。rank の数は何でもよく、`n` を割り切らなくてよい。各 rank の箱は、仕事量の見積もりが
 釣り合うように、始めに 1 回だけ切る（`src/boxes.f90`）。プラズマの箱と、天体の中の拡散の箱は別々で、コアが多いときは天体の周りの
@@ -57,7 +57,7 @@ rank がプラズマの箱を小さくして拡散を受け持つ。答えは切
 | 保存 | 質量・運動量・エネルギー・磁場の和 `conservation`、天体があるときの質量と磁場の収支 `budget` |
 | 対称 | 一様流 `uniform`、回転と鏡像 `directions`、月の左右・上下 `symmetry`・`centred`、y と z の入れ替え `swapped` |
 | 並列と出力 | rank の数 `ranks`、再開 `exact_restart`、出力の時刻 `times`、file の外側の層 `layer`、詰まった標準出力 `output` |
-| 誤りの扱い | 下限 `floors`、意味をなさない入力 `refused`、書式 `accepted`、合わない・途中で切れた再開の file `continued`、検査付きの build `checked` |
+| 誤りの扱い | 下限 `floors`・`added`、意味をなさない入力 `refused`、書式 `accepted`、合わない・途中で切れた再開の file `continued`、検査付きの build `checked` |
 
 新しい case は、始めの状態を `tests/harness.py` の `begin`・`steps` で file に書いて渡せる（例は `tests/states.py` と `tests/fluxes.py`）。
 後流の縁は `tools/check_mach_cone.py` で速進波の Mach 円錐と比べる。

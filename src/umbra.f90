@@ -166,7 +166,7 @@ contains
     area = 4.d0*atan(1.d0)
     if( root ) then
        write(line,'(a,i8,a,f11.5,a,es10.3,a,es9.2,a,i9,a,es9.2,a,f8.5,a,i4)') ' step', step-1, ' t', t, ' dt', dt, &
-            ' rho_min', rmin, ' floored', nint(s(1)), ' added', s(2)/area, ' absorbed', s(3)/area, ' sts', stages
+            ' rho_min', rmin, ' floored', nint(s(1),8), ' added', s(2)/area, ' absorbed', s(3)/area, ' sts', stages
        call say(line)
     endif
     nfloor = 0;  rho_added = 0.d0;  t_rate = t

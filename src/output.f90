@@ -221,7 +221,7 @@ contains
     if( bytes < 20 + 8_mpi_offset_kind*( sum(nf) + nvar*product(int(nf,mpi_offset_kind)) ) ) &
          call fail(trim(name)//' is cut short')
     disp = 20; call mpi_file_read_at_all(fh, disp, xyz, size(xyz), mpi_real8, mpi_status_ignore)
-    if( any( abs( xyz - [ centres(1,0,n(1)+1), centres(2,0,n(2)+1), centres(3,0,n(3)+1) ] ) > 1.d-6*dx ) ) &
+    if( .not. all( abs( xyz - [ centres(1,0,n(1)+1), centres(2,0,n(2)+1), centres(3,0,n(3)+1) ] ) < 1.d-6*dx ) ) &
          call fail('coordinates of '//trim(name)//' do not match the input')
 
     call file_part(myrank,a1,a2)

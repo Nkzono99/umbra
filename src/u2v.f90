@@ -53,7 +53,8 @@ contains
       real(8) :: r, p
       do i=1,ix
          r = U(i,j,k,ro);  p = V(i,j,k,pr)
-         if( r <= 0.d0 ) then     ! V came from 1/r: there is no velocity, and what the field leaves of the energy is heat
+         if( r <= 0.1d0*rho_floor .and. all( abs( U(i,j,k,mx:mz) ) < huge(r) ) ) then
+            ! nearly empty or worse: m/r is no velocity to keep, and what the field leaves of the energy is heat
             V(i,j,k,vx:vz) = 0.d0
             p = f1*( U(i,j,k,en) - 0.5d0*dot_product( U(i,j,k,bx:bz), U(i,j,k,bx:bz) ) )
          endif

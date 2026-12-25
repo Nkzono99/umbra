@@ -27,6 +27,7 @@ module body_mod
   type(runs) :: low_order      ! cells that touch the surface in dir or lie inside
   type(runs) :: surface        ! single faces between plasma and body; b = 1: the body is on the right, 0: left
   real(8), protected :: rho_in = 1.d-3, p_in = 1.d-6  ! placeholder plasma of solid cells
+  real(8), parameter :: r2_body = 1.d0 - 1.d-9         ! centres of solid cells are closer than this, squared
   real(8) :: absorbed = 0.d0              ! mass absorbed per unit time by this rank, last stage
 
 contains
@@ -35,7 +36,7 @@ contains
   ! otherwise a body with cell centres on the axes is not symmetric. The same in tools/umbra_io.py.
   elemental logical function in_body(x,y,z)
     real(8), intent(in) :: x, y, z
-    in_body = x**2 + y**2 + z**2 < 1.d0 - 1.d-9
+    in_body = x**2 + y**2 + z**2 < r2_body
   end function in_body
 
   subroutine body_init()

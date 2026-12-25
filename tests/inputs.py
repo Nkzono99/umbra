@@ -20,7 +20,11 @@ def refused():
         "slash": (nml(moon).rstrip().rstrip("/"), "obstacle", 1),
         "slash-mid": (nml(moon).replace("dtout = 0.0\n/", "dtout = 0.0\n"), "time", 1),
         "twice": (nml(moon) + "&time tend = 1.0 /\n", "time", 1),
-        "one-line": (nml(moon).replace("/\n&", "/ &"), "line of its own", 1),
+        "one-line": (nml(moon).replace("/\n&", "/ &"), "same line", 1),
+        "ampersand": (nml(moon).replace("&time", "time"), "not in a group", 1),
+        "bare-text": (but("time", outdir="a/b").replace("'a/b'", "a/b"), "same line", 1),
+        "mark": ("\ufeff" + nml(moon), "not in a group", 1),
+        "dollar": (nml(moon) + "$scheem x = 1 /\n", "not in a group", 1),
         "quote": (but("time", outdir="a/b").replace("'a/b'\n/", "'a/b'\n"), "time", 1),
         "variable": (but("scheme", limiter=2), "scheme", 1),
         "limiter": (but("scheme", limiter_type=5), "limiter_type", 1),
@@ -36,6 +40,7 @@ def refused():
         "decay-rm": (nml(dict(SMALL, problem_type=dict(problem="decay"), obstacle=dict(rm_body=0.0))), "rm_body", 1),
         "body-cut": (nml(dict(moon, grid=dict(near, lo=[-3.0, 0.0, -3.0]))), "body", 1),
         "body-near": (nml(dict(moon, grid=dict(near, n=[24, 10, 24], lo=[-3.0, -1.25, -3.0]))), "body", 1),
+        "body-between": (nml(dict(moon, grid=dict(n=[8, 7, 7], lo=[-8.0, -7.0, -7.0], xmax=8.0, **OPEN))), "body", 1),
         "body-away": (nml(dict(moon, grid=dict(near, lo=[1.5, -2.0, -3.0], xmax=7.5, **OPEN))), "body", 1),
         "wind": (but("wind", moon, u_kms=0.0), "u_kms", 1),
     }
@@ -57,9 +62,15 @@ def refused():
 
 def accepted():
     """Free form: groups in any order and case, comments, groups left out."""
-    text = "! a comment with & and /\n &TIME Tend = 0.05, dtout = 0 / not a group: &\n\n&Problem_Type problem='loop' /\n&GRID n = 3*8, ! no / here\n lo = 3*-0.5, xmax = 0.5\n&end ! &scheem\n&scheme/\n"
+    text = ("! a comment with & and /\n &TIME Tend = 0.05, dtout = 0.05 / ! not a group: &\n\n&Problem_Type problem='loop' /\r\n"
+            "&GRID n = 8, 10, 12, ! no / here\n\tlo = 3*-0.5, xmax = 0.5\n&end ! &scheem\n&scheme limiter_type = 2 &END\n&wind/")
+    (ARGS.work / "free-form/data").mkdir(parents=True, exist_ok=True)
     code, log = launch("free-form", text)
-    return code == 0 and "done:" in log and " problem loop" in log, log.strip().splitlines()[-1][:100]
+    if code or "done:" not in log:
+        return False, log.strip().splitlines()[-1][:100]
+    s = Snapshot(ARGS.work / "free-form/data/field-00001.dat")
+    right = " problem loop" in log and s["ro"].shape == (8, 10, 12) and abs(s.t - 0.05) < 0.03
+    return right, f"cells {s['ro'].shape}, t = {s.t:.3f}"
 
 
 def continued():
@@ -73,12 +84,14 @@ def continued():
         if cut:
             f.write_bytes(f.read_bytes()[:-cut])
         code, log = launch(f"cont-{name}", nml(dict(LOOP, grid=dict(grid, **change), time=dict(tend=0.01, dtout=0.0, restart=1))))
-        return (code == 0 and "done:" in log), name
+        done, said = code == 0 and "done:" in log, [x for x in log.splitlines() if x.startswith(" umbra: ")]
+        right = done if name == "same" else not done and code != 0 and any("field-00001.dat" in x for x in said)
+        return None if right else f"{name}: " + (said[0] if said else "accepted" if done else "no message")
 
-    r = dict((n, ok) for ok, n in side_by_side(case, [("same", {}, 0), ("short", {}, 8 * 1000 * 6), ("empty", {}, 10**9),
-             ("shifted", dict(lo=[-0.25, -0.5, -0.5], xmax=0.75), 0), ("wider", dict(xmax=1.5), 0), ("cells", dict(n=[8, 8, 4]), 0)]))
-    wrong = [n for n, ok in r.items() if ok != (n == "same")]
-    return not wrong, "wrong: " + ", ".join(wrong) if wrong else f"{len(r) - 1} refused"
+    kinds = [("same", {}, 0), ("short", {}, 8 * 1000 * 6), ("empty", {}, 10**9),
+             ("shifted", dict(lo=[-0.25, -0.5, -0.5], xmax=0.75), 0), ("wider", dict(xmax=1.5), 0), ("cells", dict(n=[8, 8, 4]), 0)]
+    wrong = [x for x in side_by_side(case, kinds) if x]
+    return not wrong, "; ".join(wrong) or f"{len(kinds) - 1} refused"
 
 
 def exact_restart():

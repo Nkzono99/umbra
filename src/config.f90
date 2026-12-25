@@ -83,7 +83,7 @@ contains
     dx = ( xmax - lo(1) ) / dble(n(1))
     call need( all( np == 0 ) .or. all( np > 0 ), 'np: the ranks in all three directions, or none' )
     if( all( np > 0 ) ) call need( all( np == 1 .or. n/np >= 2 ), 'np: a box needs two cells or more in every direction that is cut' )
-    call need( cfl > 0.d0 .and. cfl <= 1.d0, 'cfl must lie between 0 and 1' )
+    call need( cfl > 0.d0 .and. ( cfl <= 1.d0 .or. problem == 'decay' ), 'cfl must lie between 0 and 1' )
     call need( step_max >= 0, 'step_max must not be negative' )
     step_max = min( step_max, huge(step_max)-1 )       ! the loop counts one step more
     call need( log_every >= 1, 'log_every must be positive' )
@@ -128,53 +128,63 @@ contains
       if( ios > 0 ) call fail('&'//name//': '//trim(msg))  ! ios < 0: group absent, defaults
     end subroutine check
 
-    ! Read alone, a group with another name would be skipped without a word, a second one of the same name too,
-    ! and one without its / would take what follows, or crash the library at the end of the file.
+    ! The reads above skip a group with another name without a word, a second one of the same name, one that begins
+    ! behind another on the same line, and all text between the groups; without a / at the end of the file they may crash.
     subroutine find_groups()
-      character(1024) :: text
-      character(26), parameter :: small = 'abcdefghijklmnopqrstuvwxyz', large = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
-      character(*), parameter :: blank = ' '//achar(9)
+      character(8192) :: text
+      character(*), parameter :: blank = ' '//achar(9)//achar(13)
       character(1) :: quote
-      integer :: i, k, m, now                      ! now: the group we are in
+      character(32) :: name
+      integer :: i, now, before                    ! now: the group we are in; before: the one that ended in this line
       given = .false.;  now = 0;  quote = ' '
       do
          read(lun,'(a)',iostat=ios) text
          if( ios /= 0 ) exit
-         k = max( verify( text, blank ), 1 )
-         if( text(k:k) == '&' .and. quote == ' ' ) then
-            text = text(k+1:)
-            do i=1,len_trim(text)
-               m = index( large, text(i:i) )
-               if( m > 0 .and. verify( text(1:i), small//large//'_0123456789' ) == 0 ) text(i:i) = small(m:m)
-            enddo
-            k = verify( text, small//'_0123456789' )
-            if( now > 0 .and. text(1:k-1) == 'end' ) then      ! an old way to write /
-               now = 0;  cycle
-            endif
-            if( now > 0 ) call fail('&'//trim(groups(now))//': no / at its end')
-            now = findloc( groups == text(1:k-1), .true., 1 )
-            if( now == 0 ) call fail('unknown group &'//text(1:k-1))
-            if( given(now) ) call fail('&'//trim(groups(now))//' is there twice')
-            given(now) = .true.
-         endif
-         do i=k,len_trim(text)                     ! the first / that is neither in quotes nor in a comment
-            if( now == 0 ) exit
+         i = 0;  before = 0
+         do while( i < len_trim(text) )
+            i = i+1
             if( quote /= ' ' ) then
                if( text(i:i) == quote ) quote = ' '
-            elseif( text(i:i) == '"' .or. text(i:i) == "'" ) then
-               quote = text(i:i)
+            elseif( index( blank, text(i:i) ) > 0 ) then
+               cycle
             elseif( text(i:i) == '!' ) then
                exit
+            elseif( text(i:i) == '&' .and. before == 0 ) then
+               name = name_at( text(i+1:) );  i = i+len_trim(name)
+               if( now > 0 .and. name == 'end' ) then     ! an old way to write /
+                  before = now;  now = 0;  cycle
+               endif
+               if( now > 0 ) call fail('&'//trim(groups(now))//': no / at its end')
+               now = findloc( groups == name, .true., 1 )
+               if( now == 0 ) call fail('unknown group &'//trim(name))
+               if( given(now) ) call fail('&'//trim(name)//' is there twice')
+               given(now) = .true.
+            elseif( before > 0 ) then
+               call fail('behind the end of &'//trim(groups(before))//', in the same line: '//trim(text(i:)))
+            elseif( now == 0 ) then
+               call fail('not in a group: '//trim(text(i:)))
+            elseif( text(i:i) == '"' .or. text(i:i) == "'" ) then
+               quote = text(i:i)
             elseif( text(i:i) == '/' ) then
-               now = 0
-               text = adjustl( text(i+1:) )
-               if( text(1:1) == '&' ) call fail('a group must begin on a line of its own: '//trim(text))
-               exit
+               before = now;  now = 0
             endif
          enddo
       enddo
       if( now > 0 ) call fail('&'//trim(groups(now))//': no / at its end')
     end subroutine find_groups
+
+    ! The name that the text begins with, in small letters.
+    pure character(32) function name_at(text)
+      character(*), intent(in) :: text
+      character(*), parameter :: small = 'abcdefghijklmnopqrstuvwxyz_0123456789', large = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+      integer :: i, m
+      name_at = ' '
+      do i=1,min( len(text), len(name_at) )
+         m = max( index( small, text(i:i) ), index( large, text(i:i) ) )
+         if( m == 0 ) exit
+         name_at(i:i) = small(m:m)
+      enddo
+    end function name_at
 
     elemental logical function valid(s)
       character(*), intent(in) :: s

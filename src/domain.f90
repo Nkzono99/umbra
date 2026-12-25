@@ -8,7 +8,7 @@ module domain
   use parallel, only : myrank
   use boxes, only : make_boxes
   use grid, only : grid_init, centres
-  use body_mod, only : in_body
+  use body_mod, only : in_body, r2_body
   use diffusion, only : stages_for
   implicit none
   private
@@ -54,7 +54,7 @@ contains
     integer :: i
     first = 1;  last = 0
     do i=1,ubound(c,1)-2
-       if( c(i)**2 + rest >= 1.d0 + 1.d-12 ) cycle   ! round-off may only make the box larger
+       if( c(i)**2 + rest >= r2_body + 1.d-12 ) cycle   ! round-off may only make the box larger
        if( last == 0 ) first = i
        last = i
     enddo
