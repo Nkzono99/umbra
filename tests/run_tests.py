@@ -7,95 +7,16 @@
 Every case is a separate small run; cases run side by side (--jobs ranks at a time).
 --openmhd: output 1 of OpenMHD 3D_basic (32x32x64 cells, one rank) for the loop problem.
 """
-import argparse
 import shlex
 import subprocess
 import sys
-import threading
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 
 import numpy as np
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tools"))
-from umbra_io import NAMES, Snapshot  # noqa: E402
-
-A = argparse.ArgumentParser()
-A.add_argument("--work", type=Path, required=True)
-A.add_argument("--exe", type=Path, default=ROOT / "build/umbra")
-A.add_argument("--exe-debug", type=Path, default=ROOT / "build-debug/umbra")
-A.add_argument("--launch", default="mpirun -n {n}")
-A.add_argument("--jobs", type=int, default=16)
-A.add_argument("--openmhd", type=Path)
-A.add_argument("--only", nargs="*")
-ARGS = A.parse_args()
-SLOTS = threading.Semaphore(ARGS.jobs)
-RESERVE = threading.Lock()
-
-
-def val(v):
-    if isinstance(v, bool):
-        return ".true." if v else ".false."
-    if isinstance(v, str):
-        return "'" + v + "'"
-    if isinstance(v, (list, tuple)):
-        return ", ".join(val(x) for x in v)
-    return repr(v)
-
-
-def nml(groups):
-    out = []
-    for g, d in groups.items():
-        out += ["&" + g] + [f"  {k} = {val(v)}" for k, v in d.items()] + ["/"]
-    return "\n".join(out) + "\n"
-
-
-def run(name, groups, ranks=1, exe=None, keep=False):
-    d = ARGS.work / name
-    (d / "data").mkdir(parents=True, exist_ok=True)
-    if not keep:
-        for f in (d / "data").glob("field-*"):
-            f.unlink()
-    (d / "input.nml").write_text(nml(groups))
-    with RESERVE:
-        for _ in range(ranks):
-            SLOTS.acquire()
-    try:
-        cmd = shlex.split(ARGS.launch.format(n=ranks)) + [str(exe or ARGS.exe), "input.nml"]
-        with open(d / "run.log", "w") as log:
-            code = subprocess.run(cmd, cwd=d, stdout=log, stderr=subprocess.STDOUT, timeout=600).returncode
-    finally:
-        for _ in range(ranks):
-            SLOTS.release()
-    text = (d / "run.log").read_text()
-    if code or "done:" not in text:
-        raise RuntimeError(f"{name}: exit {code}: " + " | ".join(text.strip().splitlines()[-3:]))
-    if list((d / "data").glob("*.part")):
-        raise RuntimeError(f"{name}: a snapshot was not finished")
-    return lambda i: Snapshot(d / f"data/field-{i:05d}.dat")
-
-
-def box(axis, m, thin=2, length=1.0):
-    n = [thin] * 3
-    n[axis - 1] = m
-    dx = length / m
-    lo = [-dx * thin / 2] * 3
-    lo[axis - 1] = -length / 2
-    return dict(n=n, lo=lo, xmax=lo[0] + n[0] * dx)
-
-
-def cyc(axis):
-    """Components along (axis, p, q), a cyclic permutation."""
-    return [(axis - 1 + s) % 3 for s in range(3)]
-
-
-def line(s, comp, axis):
-    return np.moveaxis(s[comp], axis - 1, 0)[:, 0, 0]
-
-
-def worst(a, b):
-    return max(float(np.abs(a[k] - b[k]).max()) for k in NAMES)
+import inputs
+import states
+from harness import ARGS, MOON, NAMES, Snapshot, box, cyc, line, nml, run, side_by_side, worst, SLOTS
 
 
 # ---------------------------------------------------------------- cases
@@ -184,12 +105,6 @@ def decay():
         f"scheme theory to {e:.0e} ({stages} stages at 16, 32, 64 cells); small steps: {amp / exact - 1:+.2%} of exp(-eta k^2 t)"
 
 
-MOON = dict(
-    grid=dict(n=[40, 24, 24], lo=[-3.0, -3.0, -3.0], xmax=7.0, bc_lo=["inflow", "outflow", "outflow"], bc_hi=["outflow"] * 3),
-    time=dict(tend=2.05, dtout=1.0, log_every=10), scheme=dict(rho_min=0.005, p_min=1e-4),
-    problem_type=dict(problem="wind"), wind=dict(b_nt=[0.0, 0.0, 5.0]), obstacle=dict(body=True))
-
-
 def uniform():
     """No body: inflow and outflow boundaries leave an oblique uniform wind alone."""
     s = run("uniform", dict(MOON, wind=dict(b_nt=[3.0, 2.0, 3.5]), obstacle=dict(body=False)))(2)
@@ -243,14 +158,21 @@ def output():
 
 
 def checked():
-    """The debug build (bounds, floating-point traps) runs the Moon case."""
+    """The debug build (bounds, floating-point traps) runs every solver, limiter and kind of boundary."""
     if not ARGS.exe_debug.exists():
         return None, "no debug build"
-    run("moon-d", dict(MOON, time=dict(MOON["time"], tend=0.6)), 8, exe=ARGS.exe_debug)
-    return True, "no run-time error"
+    short = dict(MOON["time"], tend=0.6, dtout=0.25)
+    cube = dict(n=[24, 20, 22], lo=[-3.0, -2.5, -2.75], xmax=3.0)
+    cases = [("moon-d", dict(MOON, time=short), 8), ("moon-d-periodic", dict(MOON, time=short, grid=cube), 3)]
+    cases += [(f"moon-d-{f}{k}", dict(MOON, time=short, scheme=dict(MOON["scheme"], flux_type=f, limiter_type=k, time_type=f % 2)), 2)
+              for f, k in ((0, 0), (1, 2), (2, 3), (4, 4))]
+    cases += [("loop-d", dict(grid=box(1, 16, 8), time=dict(tend=0.1), scheme=dict(common_bn=False), problem_type=dict(problem="loop")), 5)]
+    side_by_side(lambda name, g, r: run(name, g, r, exe=ARGS.exe_debug), cases)
+    run("moon-d", dict(MOON, time=dict(short, tend=0.8, restart=1)), 5, exe=ARGS.exe_debug, keep=True)
+    return True, f"{len(cases) + 1} runs without a run-time error"
 
 
-CASES = [loop, alfven, shocktube, decay, uniform, ranks, symmetry, layer, output, checked]
+CASES = [loop, alfven, shocktube, decay, uniform, ranks, symmetry, layer, output, checked, *states.CASES, *inputs.CASES]
 
 
 def guarded(f):
